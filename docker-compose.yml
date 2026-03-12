@@ -1,0 +1,273 @@
+version: '3.8'
+
+services:
+  # API Server - Single entry point for frontend
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    container_name: docextract-api
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    depends_on:
+      - auth-service
+      - upload-service
+      - job-service
+      - config-service
+    volumes:
+      - ./api:/app
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - docextract-network
+
+  # Infrastructure Services
+  postgres:
+    image: postgres:15-alpine
+    container_name: docextract-postgres
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-docextract}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-docextract}
+      POSTGRES_DB: ${POSTGRES_DB:-docextract_db}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U docextract"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - docextract-network
+
+  redis:
+    image: redis:7-alpine
+    container_name: docextract-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - docextract-network
+
+  minio:
+    image: minio/minio:latest
+    container_name: docextract-minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-minioadmin}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-minioadmin}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    networks:
+      - docextract-network
+
+  # Backend Services (Internal - not exposed directly)
+  auth-service:
+    build:
+      context: ./services/auth
+      dockerfile: Dockerfile
+    container_name: docextract-auth
+    env_file:
+      - .env
+    expose:
+      - "8001"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./services/auth:/app
+      - ./shared:/app/shared
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - docextract-network
+
+  upload-service:
+    build:
+      context: ./services/upload
+      dockerfile: Dockerfile
+    container_name: docextract-upload
+    env_file:
+      - .env
+    expose:
+      - "8002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    volumes:
+      - ./services/upload:/app
+      - ./shared:/app/shared
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8002/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - docextract-network
+
+  job-service:
+    build:
+      context: ./services/job
+      dockerfile: Dockerfile
+    container_name: docextract-job
+    env_file:
+      - .env
+    expose:
+      - "8003"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./services/job:/app
+      - ./shared:/app/shared
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8003/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - docextract-network
+
+  validation-service:
+    build:
+      context: ./services/validation
+      dockerfile: Dockerfile
+    container_name: docextract-validation
+    env_file:
+      - .env
+    expose:
+      - "8004"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./services/validation:/app
+      - ./shared:/app/shared
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8004/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - docextract-network
+
+  config-service:
+    build:
+      context: ./services/config
+      dockerfile: Dockerfile
+    container_name: docextract-config
+    env_file:
+      - .env
+    expose:
+      - "8005"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./services/config:/app
+      - ./shared:/app/shared
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8005/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - docextract-network
+
+  # Workers
+  ocr-worker:
+    build:
+      context: ./workers/ocr
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    depends_on:
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./workers/ocr:/app
+      - ./shared:/app/shared
+    deploy:
+      replicas: 2
+    networks:
+      - docextract-network
+
+  llm-worker:
+    build:
+      context: ./workers/llm
+      dockerfile: Dockerfile
+    env_file:
+      - .env
+    depends_on:
+      redis:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
+    volumes:
+      - ./workers/llm:/app
+      - ./shared:/app/shared
+    deploy:
+      replicas: 2
+    networks:
+      - docextract-network
+
+  # Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: docextract-frontend
+    env_file:
+      - .env
+    ports:
+      - "3000:3000"
+    depends_on:
+      - api
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
+    networks:
+      - docextract-network
+
+networks:
+  docextract-network:
+    driver: bridge
+
+volumes:
+  postgres-data:
+  redis-data:
+  minio-data:

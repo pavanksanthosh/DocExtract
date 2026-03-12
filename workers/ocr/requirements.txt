@@ -1,0 +1,9 @@
+paddleocr==2.7.0.3
+paddlepaddle==2.5.2
+redis==5.0.1
+boto3==1.29.7
+sqlalchemy==2.0.23
+psycopg2-binary==2.9.9
+structlog==23.2.0
+python-dotenv==1.0.0
+Pillow==10.1.0
