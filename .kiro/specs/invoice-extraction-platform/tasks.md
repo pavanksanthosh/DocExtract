@@ -318,15 +318,31 @@ This implementation plan breaks down the Invoice Extraction Platform into discre
     - Implement message acknowledgment
     - _Requirements: 5.3_
   
-  - [x] 10.3 Implement LLM API client
-    - Create LLM client (OpenAI, Anthropic, or configurable)
+  - [x] 10.3 Implement local SLM client (Qwen2.5-3B Instruct)
+    - Install transformers and torch dependencies
+    - Create SLM client that loads Qwen/Qwen2.5-3B-Instruct from Hugging Face
+    - Implement model loading with caching (load once at startup)
+    - Implement inference function with prompt template
+    - Add optional quantization support (4-bit/8-bit) for performance
+    - _Requirements: 5.3, 10.6_
+  
+  - [x] 10.4 Implement cloud LLM API client (optional)
+    - Create LLM client for cloud providers (OpenAI, Anthropic, etc.)
     - Fetch LLM API key from config-service or database
     - Build prompt template for invoice extraction
-    - _Requirements: 5.3, 10.3_
+    - Only use if API key is configured
+    - _Requirements: 5.3, 10.3, 10.5, 10.6_
   
-  - [x] 10.4 Implement extraction processing
-    - Call LLM API with OCR text
-    - Parse JSON response
+  - [x] 10.5 Implement model selection logic
+    - Check if cloud LLM API key is configured in database
+    - If configured: use cloud LLM client
+    - If not configured: use local SLM client (default)
+    - Cache configuration with 60-second TTL
+    - _Requirements: 5.3, 10.5, 10.6_
+  
+  - [x] 10.6 Implement extraction processing
+    - Call selected model (SLM or LLM) with OCR text
+    - Parse JSON response from model output
     - Handle errors and retries (3 attempts with exponential backoff)
     - _Requirements: 5.3_
   
@@ -336,13 +352,15 @@ This implementation plan breaks down the Invoice Extraction Platform into discre
     - Handle failures and update job status to "failed"
     - _Requirements: 5.3_
   
-  - [x] 10.6 Create Dockerfile for llm-worker
+  - [x] 10.7 Create Dockerfile for llm-worker
     - Write multi-stage Dockerfile
+    - Install transformers, torch, and model dependencies
+    - Pre-download Qwen2.5-3B-Instruct model during build (optional)
     - Configure health checks
     - _Requirements: 11.1_
 
 - [ ] 11. Implement Frontend Application (port 3000)
-  - [ ] 11.1 Set up Next.js project structure
+  - [x] 11.1 Set up Next.js project structure
     - Initialize Next.js 14+ with TypeScript
     - Configure Tailwind CSS
     - Set up folder structure (app, components, lib, types)
@@ -354,48 +372,48 @@ This implementation plan breaks down the Invoice Extraction Platform into discre
     - Configure API base URL to point to API server (http://localhost:8000/api)
     - _Requirements: 6.1, 6.5, 7.1_
   
-  - [ ] 11.2 Implement authentication context and API client
+  - [x] 11.2 Implement authentication context and API client
     - Create AuthContext for user state
     - Create API client with token management pointing to API server
     - Implement token refresh logic
     - Create ProtectedRoute and AdminRoute components
     - _Requirements: 1.2, 10.1, 10.2_
   
-  - [ ] 11.3 Implement authentication pages
+  - [x] 11.3 Implement authentication pages
     - Create login page (/login)
     - Create signup page (/signup)
     - Implement form validation
     - Handle authentication errors
     - _Requirements: 1.1, 1.2_
   
-  - [ ] 11.4 Implement dashboard page
+  - [x] 11.4 Implement dashboard page
     - Create dashboard layout (/)
     - Display metrics cards (invoices processed, success rate, processing time)
     - Display recent invoices table
     - _Requirements: 6.4_
   
-  - [ ] 11.5 Implement upload page
+  - [x] 11.5 Implement upload page
     - Create upload page (/upload)
     - Implement drag-and-drop file upload component
     - Support single and multiple file uploads
     - Display upload progress
     - _Requirements: 2.1, 4.1, 6.5_
   
-  - [ ] 11.6 Implement invoice viewer page
+  - [x] 11.6 Implement invoice viewer page
     - Create invoice viewer page (/invoices/{job_id})
     - Display original invoice image (from MinIO)
     - Display extracted fields in editable form
     - Implement save corrections functionality
     - _Requirements: 6.1, 6.2, 6.3_
   
-  - [ ] 11.7 Implement batch processing pages
+  - [x] 11.7 Implement batch processing pages
     - Create batch list page (/batches)
     - Create batch details page (/batches/{batch_id})
     - Display processing progress
     - Support bulk download of results (JSON)
     - _Requirements: 4.4, 4.5_
   
-  - [ ] 11.8 Implement API token management page
+  - [x] 11.8 Implement API token management page
     - Create token management page (/tokens)
     - Implement PAT creation form with expiration configuration
     - Display token list with metadata
@@ -403,20 +421,36 @@ This implementation plan breaks down the Invoice Extraction Platform into discre
     - Show token value once on creation
     - _Requirements: 7.1, 7.2, 7.3, 7.4_
   
-  - [ ] 11.9 Implement admin configuration pages
+  - [x] 11.9 Implement admin configuration pages
     - Create admin config page (/admin/config)
-    - Implement LLM API key management UI
-    - Implement system parameter configuration UI
+    - Implement model selection UI:
+      - Display current model status (Local SLM or Cloud LLM)
+      - Show "Using Qwen2.5-3B Instruct (Local)" when no cloud LLM configured
+      - Show "Using [Model Name] (Cloud)" when cloud LLM is configured
+      - Toggle/switch between local SLM and cloud LLM modes
+      - **[Future]** Support selecting different local SLM models (e.g., Llama-3-8B, Mistral-7B, Phi-3, etc.)
+    - Implement cloud LLM API key management UI:
+      - Add new cloud LLM API key with provider selection (OpenAI, Anthropic, etc.)
+      - Select cloud LLM model (GPT-4, GPT-3.5-turbo, Claude-3, etc.)
+      - Edit existing cloud LLM configuration
+      - Delete/disable cloud LLM API key (reverts to local SLM)
+      - Display masked API key for security
+    - Implement system parameter configuration UI:
+      - Configure temperature settings (for both SLM and LLM)
+      - Configure max tokens
+      - Configure OCR confidence threshold
+      - Configure validation timeout
+    - Display worker status showing which model workers are currently using
     - Restrict access to admin role only
-    - _Requirements: 10.1, 10.2, 10.3, 10.4, 10.7_
+    - _Requirements: 10.1, 10.2, 10.3, 10.4, 10.5, 10.6, 10.7_
   
-  - [ ] 11.10 Create Dockerfile for frontend
+  - [x] 11.10 Create Dockerfile for frontend
     - Write multi-stage Dockerfile for Next.js
     - Configure for development mode with hot-reload
     - _Requirements: 11.1_
 
 - [ ] 12. Integration and testing
-  - [ ] 12.1 Create docker-compose.yml
+  - [x] 12.1 Create docker-compose.yml
     - Define API server service (FastAPI) with public port 8000
     - Define all backend services with EXPOSE (not PORTS)
     - Configure proper service dependencies
@@ -424,7 +458,7 @@ This implementation plan breaks down the Invoice Extraction Platform into discre
     - Set up environment variables (including INTERNAL_SERVICE_TOKEN)
     - _Requirements: 11.2_
   
-  - [ ] 12.2 Write setup documentation
+  - [x] 12.2 Write setup documentation
     - Create README.md with setup instructions
     - Document environment variables in .env.example
     - Add troubleshooting guide
@@ -443,21 +477,21 @@ This implementation plan breaks down the Invoice Extraction Platform into discre
     - _Requirements: 1.1, 2.1, 4.1, 7.1, 10.3_
 
 - [ ] 13. Documentation and deployment preparation
-  - [ ] 13.1 Create API documentation
+  - [x] 13.1 Create API documentation
     - Ensure FastAPI auto-generated docs are accessible (internal only)
     - Document API server routing rules and internal headers
     - Document all endpoints with examples (via API server URLs)
     - Document internal token verification pattern
     - _Requirements: 8.2_
   
-  - [ ] 13.2 Add logging and monitoring
+  - [x] 13.2 Add logging and monitoring
     - Implement structured JSON logging in all services
     - Add request_id propagation through API server and all services
     - Ensure health and readiness endpoints work
     - Log user context (user_id, role) from internal headers
     - _Requirements: 8.1, 8.2_
   
-  - [ ] 13.3 Create deployment guide
+  - [x] 13.3 Create deployment guide
     - Document Docker Compose deployment steps
     - Add production considerations (add Nginx in front of API server for TLS)
     - Document Phase 2 migration path (mTLS instead of internal token)

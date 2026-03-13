@@ -571,28 +571,57 @@ Gateway routes to: http://config-service:8005/v1/config
 
 ### 7. LLM Worker
 
-**Responsibility**: Extract structured data from OCR text using LLM
+**Responsibility**: Extract structured data from OCR text using language models (local SLM by default, cloud LLM if configured)
 
 **No API endpoints** (consumer only)
 
 **Dependencies**:
 - Redis Streams for OCR results
-- LLM API (OpenAI, Anthropic, etc.)
-- PostgreSQL for config (LLM API key)
+- Qwen2.5-3B Instruct (local SLM) - default
+- Optional: Cloud LLM API (OpenAI, Anthropic, etc.) if configured
+- PostgreSQL for config (optional LLM API key)
+- Transformers library (Hugging Face) for local model inference
 
 **Key Logic**:
 - Consumer group: "llm-workers"
 - Pull from stream: XREADGROUP on invoice:ocr_results
-- Get LLM config: Query config-service or cache from PostgreSQL
+- Check LLM config: Query config-service or cache from PostgreSQL
+- **Default mode (no cloud LLM configured)**:
+  - Load Qwen2.5-3B Instruct model locally using transformers
+  - Run inference on local CPU/GPU
+  - No API key required
+- **Cloud LLM mode (if API key configured)**:
+  - Use configured cloud LLM (OpenAI, Anthropic, etc.)
+  - Call cloud API with API key
 - Build prompt: Template with OCR text and expected JSON schema
-- Call LLM: POST to LLM API with prompt
-- Parse response: Extract JSON from LLM response
+- Parse response: Extract JSON from model output
 - Push result: XADD to invoice:llm_results with job_id, extracted_data
 - Update status: Set job status to "llm_complete"
 - Retry logic: 3 attempts with exponential backoff
 - Error handling: If all retries fail, set job status to "failed"
 
-**LLM Prompt Template**:
+**Model Selection Logic**:
+```python
+# Check if cloud LLM is configured
+llm_api_key = get_config("llm_api_key")  # Returns None if not set
+
+if llm_api_key:
+    # Use cloud LLM
+    model_type = get_config("llm_model") or "gpt-4"
+    response = call_cloud_llm(model_type, llm_api_key, prompt)
+else:
+    # Use local SLM (default)
+    response = call_local_slm("Qwen/Qwen2.5-3B-Instruct", prompt)
+```
+
+**Local SLM Setup**:
+- Model: Qwen/Qwen2.5-3B-Instruct from Hugging Face
+- Inference: CPU-based (Phase 1), GPU optional (Phase 2)
+- Model loading: Load once at worker startup, cache in memory
+- Quantization: Optional 4-bit/8-bit quantization for faster inference
+- Context window: 32K tokens (sufficient for invoice text)
+
+**Prompt Template**:
 ```
 Extract the following fields from this invoice text:
 - invoice_number (string)

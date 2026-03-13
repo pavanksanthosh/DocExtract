@@ -1,11 +1,15 @@
 """Rate limiting middleware for API server."""
+import json
 import time
 from collections import defaultdict
-from typing import Dict, Tuple
+from typing import Dict, Tuple, Optional
 
 import structlog
-from fastapi import HTTPException, status, Request
+from fastapi import Request
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse
+
+from app.middleware.auth import decode_token
 
 logger = structlog.get_logger()
 
@@ -52,6 +56,29 @@ class RateLimiter:
 rate_limiter = RateLimiter(requests_per_minute=100)
 
 
+def extract_user_id_from_request(request: Request) -> Optional[str]:
+    """
+    Extract user ID from Authorization header.
+    
+    Args:
+        request: HTTP request
+        
+    Returns:
+        User ID string or None
+    """
+    auth_header = request.headers.get("Authorization")
+    if not auth_header or not auth_header.startswith("Bearer "):
+        return None
+    
+    token = auth_header.replace("Bearer ", "")
+    payload = decode_token(token)
+    
+    if payload and payload.get("user_id"):
+        return str(payload.get("user_id"))
+    
+    return None
+
+
 class RateLimitMiddleware(BaseHTTPMiddleware):
     """Middleware to enforce rate limiting per user."""
     
@@ -66,15 +93,14 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         Returns:
             HTTP response
         """
-        # Skip rate limiting for health checks
+        # Skip rate limiting for health checks and docs
         if request.url.path in ["/health", "/ready", "/docs", "/redoc", "/openapi.json"]:
             return await call_next(request)
         
-        # Get user from request state (set by auth middleware)
-        user = getattr(request.state, "user", None)
+        # Extract user ID from token
+        user_id = extract_user_id_from_request(request)
         
-        if user:
-            user_id = str(user.id)
+        if user_id:
             is_allowed, retry_after = rate_limiter.is_allowed(user_id)
             
             if not is_allowed:
@@ -85,9 +111,10 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                     retry_after=retry_after
                 )
                 
-                return HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail={
+                # Return proper JSONResponse instead of HTTPException
+                return JSONResponse(
+                    status_code=429,
+                    content={
                         "error": {
                             "code": "RATE_LIMIT_EXCEEDED",
                             "message": "Too many requests. Please try again later.",

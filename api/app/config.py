@@ -23,7 +23,7 @@ class Settings:
     AUTH_SERVICE_URL: str = os.getenv("AUTH_SERVICE_URL", "http://auth-service:8001")
     UPLOAD_SERVICE_URL: str = os.getenv("UPLOAD_SERVICE_URL", "http://upload-service:8002")
     JOB_SERVICE_URL: str = os.getenv("JOB_SERVICE_URL", "http://job-service:8003")
-    CONFIG_SERVICE_URL: str = os.getenv("CONFIG_SERVICE_URL", "http://config-service:8005")
+    CONFIG_SERVICE_URL: str = os.getenv("CONFIG_SERVICE_URL", "http://config-service:8004")
 
     # CORS
     CORS_ORIGINS: List[str] = os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")

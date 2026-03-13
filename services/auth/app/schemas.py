@@ -1,5 +1,5 @@
 """Pydantic schemas for auth service."""
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 from typing import Optional
 from datetime import datetime
 
@@ -20,7 +20,7 @@ class RefreshRequest(BaseModel):
 
 class PATRequest(BaseModel):
     name: str
-    expires_in_days: int = 90
+    expires_in_days: int = Field(default=90, ge=1, le=365, description="Token expiry in days (1-365)")
 
 
 class TokenResponse(BaseModel):

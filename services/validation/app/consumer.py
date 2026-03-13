@@ -3,6 +3,7 @@ import structlog
 import redis
 import asyncio
 import json
+import time
 from datetime import datetime
 from sqlalchemy.orm import Session
 
@@ -26,7 +27,7 @@ class ValidationConsumer:
         )
         self.stream_name = "invoice:llm_results"
         self.consumer_group = "validation-workers"
-        self.consumer_name = "validation-worker-1"
+        self.consumer_name = f"validation-worker-{int(time.time())}"
         self._ensure_consumer_group()
     
     def _ensure_consumer_group(self):
@@ -76,7 +77,7 @@ class ValidationConsumer:
                 if is_valid:
                     self._store_valid_result(db, job_id, extracted_data, confidence)
                 else:
-                    self._store_failed_result(db, job_id, errors)
+                    self._store_failed_result(db, job_id, errors, extracted_data, confidence)
                 
                 db.commit()
                 
@@ -131,7 +132,8 @@ class ValidationConsumer:
             total=data.get("total"),
             currency=data.get("currency", "USD"),
             confidence=confidence,
-            raw_json=data
+            raw_json=data,
+            validation_errors=None
         )
         db.add(result)
         db.flush()
@@ -154,12 +156,49 @@ class ValidationConsumer:
         
         logger.info("valid_result_stored", job_id=job_id)
     
-    def _store_failed_result(self, db: Session, job_id: str, errors: list):
-        """Store failed validation result."""
+    def _store_failed_result(self, db: Session, job_id: str, errors: list, data: dict = None, confidence: float = None):
+        """Store failed validation result with extracted data for review."""
         # Get job
         job = db.query(Job).filter(Job.job_id == job_id).first()
         if not job:
             raise ValueError(f"Job {job_id} not found")
+        
+        # Store the extracted data even though validation failed
+        if data:
+            # Parse date
+            date_value = None
+            if data.get("date"):
+                try:
+                    date_value = datetime.strptime(data["date"], "%Y-%m-%d").date()
+                except ValueError:
+                    pass
+            
+            # Create invoice result with validation errors
+            result = InvoiceResult(
+                job_id=job.id,
+                invoice_number=data.get("invoice_number"),
+                date=date_value,
+                vendor=data.get("vendor"),
+                total=data.get("total"),
+                currency=data.get("currency", "USD"),
+                confidence=confidence,
+                raw_json=data,
+                validation_errors=errors
+            )
+            db.add(result)
+            db.flush()
+            
+            # Create line items even for failed validation
+            if data.get("line_items"):
+                for item_data in data["line_items"]:
+                    line_item = InvoiceLineItem(
+                        invoice_result_id=result.id,
+                        description=item_data.get("description"),
+                        quantity=item_data.get("quantity"),
+                        unit_price=item_data.get("unit_price"),
+                        total=item_data.get("total")
+                    )
+                    db.add(line_item)
         
         # Update job status
         job.status = "failed"

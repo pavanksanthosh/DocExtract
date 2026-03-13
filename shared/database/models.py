@@ -80,6 +80,7 @@ class Job(Base):
     user = relationship("User", back_populates="jobs")
     batch = relationship("Batch", back_populates="jobs")
     result = relationship("InvoiceResult", back_populates="job", uselist=False, cascade="all, delete-orphan")
+    debug_data = relationship("OCRDebugData", back_populates="job", uselist=False, cascade="all, delete-orphan")
 
 
 class InvoiceResult(Base):
@@ -95,6 +96,7 @@ class InvoiceResult(Base):
     currency = Column(String(10), nullable=True)
     confidence = Column(Numeric(3, 2), nullable=True)  # 0.00 to 1.00
     raw_json = Column(JSON, nullable=True)  # Full LLM response
+    validation_errors = Column(JSON, nullable=True)  # List of validation errors if failed
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
     # Relationships
@@ -141,3 +143,34 @@ class AuditLog(Base):
     details = Column(JSON, nullable=True)
     ip_address = Column(String(45), nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+
+class OCRDebugData(Base):
+    """OCR pipeline debug data for each job."""
+    __tablename__ = "ocr_debug_data"
+
+    id = Column(Integer, primary_key=True, index=True)
+    job_id = Column(Integer, ForeignKey("jobs.id", ondelete="CASCADE"), nullable=False, index=True)
+
+    # OCR stage outputs
+    raw_ocr_result = Column(JSON, nullable=True)  # Direct PaddleOCR output
+    text_blocks = Column(JSON, nullable=True)  # Converted TextBlock list
+    layout_result = Column(JSON, nullable=True)  # PPStructure layout analysis
+    anchor_results = Column(JSON, nullable=True)  # Anchor extraction results
+    table_results = Column(JSON, nullable=True)  # Parsed table structures
+    preprocessing_metadata = Column(JSON, nullable=True)  # Applied preprocessing ops
+    image_quality_metrics = Column(JSON, nullable=True)  # Quality assessment results
+    structure_quality_score = Column(JSON, nullable=True)  # Structure scoring results
+    validation_results = Column(JSON, nullable=True)  # Validation check results
+    structured_text = Column(Text, nullable=True)  # Final structured text for LLM
+
+    # LLM stage outputs
+    llm_prompt = Column(Text, nullable=True)  # Full prompt sent to LLM
+    llm_raw_response = Column(Text, nullable=True)  # Raw LLM response text
+    llm_parsed_result = Column(JSON, nullable=True)  # Parsed JSON extraction
+    llm_merged_result = Column(JSON, nullable=True)  # After merging with anchors
+
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow, index=True)
+
+    # Relationship
+    job = relationship("Job", back_populates="debug_data")

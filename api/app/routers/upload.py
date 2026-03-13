@@ -1,11 +1,12 @@
 """Upload service proxy endpoints."""
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File
+from fastapi import APIRouter, Depends, UploadFile, File
+from fastapi.responses import JSONResponse
 from typing import List
 
 from app.config import settings
 from app.middleware.auth import get_current_user, generate_request_id, User
-from app.utils.http_client import http_client
+from app.utils.http_client import http_client, ServiceError
 
 logger = structlog.get_logger()
 
@@ -27,7 +28,7 @@ async def upload_invoice(
         # Read file content
         file_content = await file.read()
         
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="POST",
             service_url=settings.UPLOAD_SERVICE_URL,
             path="/v1/invoices",
@@ -35,10 +36,10 @@ async def upload_invoice(
             request_id=request_id,
             files={"file": (file.filename, file_content, file.content_type)}
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("upload_invoice_failed", error=str(e), request_id=request_id, user_id=current_user.id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "UPLOAD_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)
 
 
 @router.post("/invoices/bulk")
@@ -59,7 +60,7 @@ async def upload_invoices_bulk(
             file_content = await file.read()
             files_data.append(("files", (file.filename, file_content, file.content_type)))
         
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="POST",
             service_url=settings.UPLOAD_SERVICE_URL,
             path="/v1/invoices/bulk",
@@ -67,7 +68,7 @@ async def upload_invoices_bulk(
             request_id=request_id,
             files=files_data
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("bulk_upload_failed", error=str(e), request_id=request_id, user_id=current_user.id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "BULK_UPLOAD_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)

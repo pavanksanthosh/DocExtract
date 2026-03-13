@@ -1,6 +1,6 @@
 """HTTP client for internal service communication."""
 import asyncio
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, Tuple
 
 import httpx
 import structlog
@@ -9,6 +9,14 @@ from app.config import settings
 from app.middleware.auth import User
 
 logger = structlog.get_logger()
+
+
+class ServiceError(Exception):
+    """Exception for service errors with status code preservation."""
+    def __init__(self, status_code: int, detail: Dict[str, Any]):
+        self.status_code = status_code
+        self.detail = detail
+        super().__init__(f"Service error {status_code}: {detail}")
 
 
 class InternalServiceClient:
@@ -51,7 +59,7 @@ class InternalServiceClient:
         url: str,
         headers: Dict[str, str],
         **kwargs
-    ) -> httpx.Response:
+    ) -> Tuple[int, Dict[str, Any]]:
         """
         Make HTTP request with retry logic.
         
@@ -62,10 +70,10 @@ class InternalServiceClient:
             **kwargs: Additional request parameters
             
         Returns:
-            HTTP response
+            Tuple of (status_code, response_json)
             
         Raises:
-            httpx.HTTPError: If all retries fail
+            ServiceError: If request fails after retries
         """
         last_exception = None
         
@@ -78,35 +86,48 @@ class InternalServiceClient:
                         headers=headers,
                         **kwargs
                     )
-                    response.raise_for_status()
-                    return response
                     
-            except (httpx.HTTPError, httpx.TimeoutException) as e:
+                    # Try to parse JSON response
+                    try:
+                        response_json = response.json()
+                    except Exception:
+                        response_json = {"message": response.text}
+                    
+                    # Return status code and response for all responses
+                    # Let the caller decide how to handle different status codes
+                    return response.status_code, response_json
+                    
+            except httpx.TimeoutException as e:
                 last_exception = e
-                
-                # Don't retry on 4xx errors (client errors)
-                if isinstance(e, httpx.HTTPStatusError) and 400 <= e.response.status_code < 500:
-                    raise
-                
-                # Retry on 5xx errors and timeouts
                 if attempt < self.max_retries - 1:
                     delay = self.retry_delays[attempt]
                     logger.warning(
-                        "internal_service_request_failed_retrying",
+                        "internal_service_request_timeout_retrying",
                         url=url,
                         attempt=attempt + 1,
-                        delay=delay,
-                        error=str(e)
+                        delay=delay
                     )
                     await asyncio.sleep(delay)
-                else:
-                    logger.error(
-                        "internal_service_request_failed_all_retries",
-                        url=url,
-                        error=str(e)
-                    )
+                    
+            except httpx.HTTPError as e:
+                last_exception = e
+                logger.error(
+                    "internal_service_request_error",
+                    url=url,
+                    error=str(e)
+                )
+                # Don't retry on connection errors, fail fast
+                break
         
-        raise last_exception
+        logger.error(
+            "internal_service_request_failed_all_retries",
+            url=url,
+            error=str(last_exception)
+        )
+        raise ServiceError(
+            status_code=503,
+            detail={"error": {"code": "SERVICE_UNAVAILABLE", "message": "Internal service unavailable"}}
+        )
     
     async def call_service(
         self,
@@ -116,7 +137,7 @@ class InternalServiceClient:
         user: Optional[User],
         request_id: str,
         **kwargs
-    ) -> Dict[str, Any]:
+    ) -> Tuple[int, Dict[str, Any]]:
         """
         Call internal service with authentication headers.
         
@@ -129,10 +150,10 @@ class InternalServiceClient:
             **kwargs: Additional request parameters (json, files, etc.)
             
         Returns:
-            Response JSON
+            Tuple of (status_code, response_json)
             
         Raises:
-            httpx.HTTPError: If request fails
+            ServiceError: If request fails
         """
         url = f"{service_url}{path}"
         headers = self._get_internal_headers(user, request_id)
@@ -149,14 +170,12 @@ class InternalServiceClient:
             user_id=user.id if user else None
         )
         
-        response = await self._make_request_with_retry(
+        return await self._make_request_with_retry(
             method=method,
             url=url,
             headers=headers,
             **kwargs
         )
-        
-        return response.json()
 
 
 # Global client instance

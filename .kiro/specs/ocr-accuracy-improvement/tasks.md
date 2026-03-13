@@ -1,0 +1,289 @@
+# Implementation Plan
+
+- [x] 1. Add new dependencies and configuration
+  - [x] 1.1 Update workers/ocr/requirements.txt with opencv-python and ensure paddleocr/paddlepaddle versions
+    - Add opencv-python>=4.8.0 for image processing
+    - Verify paddleocr>=2.7.0 and paddlepaddle>=2.5.0 are present
+    - _Requirements: 1.1, 2.1, 9.1_
+  - [x] 1.2 Add new configuration settings to workers/ocr/config.py
+    - Add IMAGE_QUALITY_BLUR_THRESHOLD, IMAGE_QUALITY_CONTRAST_MIN, IMAGE_QUALITY_SKEW_MAX
+    - Add STRUCTURE_QUALITY_MIN threshold
+    - Add VALIDATION_TOLERANCE setting
+    - Add OCR_DET_DB_THRESH, OCR_USE_DILATION, OCR_DET_DB_UNCLIP_RATIO, OCR_CONFIDENCE_WARN_THRESHOLD
+    - _Requirements: 2.3, 7.4, 8.5, 9.1, 9.5_
+
+- [x] 2. Implement Image Quality Assessment
+  - [x] 2.1 Create workers/ocr/quality_assessor.py with ImageQualityAssessor class
+    - Implement blur_score using Laplacian variance
+    - Implement skew_angle detection using Hough transform
+    - Implement contrast_level using pixel intensity standard deviation
+    - Implement glare_detected using overexposed region detection
+    - Implement crop_complete using edge content analysis
+    - Implement perspective_distortion estimation
+    - Implement is_acceptable() method using configured thresholds
+    - _Requirements: 2.1, 2.2, 2.3_
+  - [x] 2.2 Write unit tests for ImageQualityAssessor
+    - Test blur detection with sharp and blurry images
+    - Test skew detection with rotated images
+    - Test threshold-based acceptance logic
+    - _Requirements: 2.1, 2.2, 2.3_
+
+- [x] 3. Implement Perspective Correction
+  - [x] 3.1 Create workers/ocr/perspective_corrector.py with PerspectiveCorrector class
+    - Implement detect_document_bounds() using edge detection and contour analysis
+    - Implement correct() with four-point perspective transform
+    - Return tuple of (corrected_image, was_corrected) for metadata tracking
+    - _Requirements: 1.1, 1.2, 1.3, 1.4_
+  - [x] 3.2 Write unit tests for PerspectiveCorrector
+    - Test document boundary detection with various image types
+    - Test perspective correction application
+    - _Requirements: 1.1, 1.2_
+
+- [x] 4. Implement Image Preprocessing
+  - [x] 4.1 Create workers/ocr/preprocessor.py with ImagePreprocessor class
+    - Implement grayscale conversion
+    - Implement CLAHE contrast enhancement
+    - Implement light denoising using fastNlMeansDenoising
+    - Implement deskew correction
+    - _Requirements: 4.1 (preprocessing for layout extraction)_
+  - [x] 4.2 Write unit tests for ImagePreprocessor
+    - Test preprocessing pipeline output
+    - _Requirements: 4.1_
+
+- [x] 5. Implement Layout Analysis
+  - [x] 5.1 Create workers/ocr/layout_analyzer.py with LayoutAnalyzer class
+    - Initialize PPStructure with table=True, ocr=False
+    - Implement analyze() to detect document regions (header, table, totals, footer)
+    - Return LayoutResult with regions and table structures
+    - _Requirements: 4.3, 6.1, 6.2_
+  - [x] 5.2 Write unit tests for LayoutAnalyzer
+    - Test region detection with sample invoices
+    - Test table structure detection
+    - _Requirements: 4.3, 6.1, 6.2_
+
+- [x] 6. Implement Anchor-Based Field Extraction
+  - [x] 6.1 Create workers/ocr/anchor_extractor.py with AnchorExtractor class
+    - Define ANCHOR_PATTERNS for invoice_number, invoice_date, vendor_name, subtotal, tax, grand_total
+    - Implement extract() to find anchor labels and nearby values
+    - Implement find_value_near_anchor() with right-then-below spatial search
+    - _Requirements: 5.1, 5.2, 5.3, 5.4_
+  - [x] 6.2 Write unit tests for AnchorExtractor
+    - Test anchor pattern matching
+    - Test spatial value extraction
+    - _Requirements: 5.1, 5.2, 5.3_
+
+- [x] 7. Implement Table Parsing
+  - [x] 7.1 Create workers/ocr/table_parser.py with TableParser class
+    - Implement parse() to reconstruct table rows and columns from OCR blocks
+    - Implement cluster_into_rows() using Y-coordinate clustering
+    - Implement cluster_into_columns() using X-coordinate clustering
+    - _Requirements: 6.3, 6.4, 6.5_
+  - [x] 7.2 Write unit tests for TableParser
+    - Test row clustering with various table layouts
+    - Test column alignment detection
+    - _Requirements: 6.3, 6.4_
+
+- [x] 8. Implement Structure Quality Scoring
+  - [x] 8.1 Create workers/ocr/structure_scorer.py with StructureQualityScorer class
+    - Implement score() computing anchor_coverage, table_coherence, spatial_consistency
+    - Apply weights: anchor 40%, table 35%, spatial 25%
+    - Implement needs_review flag based on STRUCTURE_QUALITY_MIN threshold
+    - _Requirements: 7.1, 7.2, 7.3, 7.4_
+  - [x] 8.2 Write unit tests for StructureQualityScorer
+    - Test scoring with various extraction results
+    - Test review flagging logic
+    - _Requirements: 7.1, 7.2, 7.3_
+
+- [x] 9. Implement Validation Checker
+  - [x] 9.1 Create workers/ocr/validation_checker.py with ValidationChecker class
+    - Implement validate() with line_items_sum and total_calculation checks
+    - Use configurable tolerance from VALIDATION_TOLERANCE
+    - Return ValidationResult with passed flag and check details
+    - _Requirements: 8.1, 8.2, 8.3, 8.4, 8.5_
+  - [x] 9.2 Write unit tests for ValidationChecker
+    - Test arithmetic validation with matching and mismatched values
+    - Test tolerance handling
+    - _Requirements: 8.1, 8.2, 8.3_
+
+- [x] 10. Create data models
+  - [x] 10.1 Create workers/ocr/models.py with dataclasses
+    - Define TextBlock, ImageQualityMetrics, Region, LayoutResult
+    - Define AnchorMatch, StructureQualityScore, ValidationResult, ValidationCheck
+    - _Requirements: 4.2, 7.4, 8.4, 10.3, 10.4_
+
+- [x] 11. Integrate components into OCR Worker
+  - [x] 11.1 Update workers/ocr/worker.py to use new components
+    - Add ImageQualityAssessor call before OCR
+    - Add PerspectiveCorrector call after quality assessment
+    - Add ImagePreprocessor call after perspective correction
+    - Update PaddleOCR initialization with configurable parameters (det_db_thresh, use_dilation, det_db_unclip_ratio)
+    - Add LayoutAnalyzer call after OCR
+    - Add AnchorExtractor call with OCR blocks
+    - Add TableParser call for table regions
+    - Add StructureQualityScorer call with extraction results
+    - Add ValidationChecker call with extracted values
+    - Implement should_flag_for_review() logic
+    - Log warning when OCR confidence below threshold
+    - _Requirements: 1.3, 1.4, 2.2, 4.1, 4.4, 4.5, 7.1, 7.2, 7.3, 9.1, 9.2, 9.3, 9.4_
+  - [x] 11.2 Update Redis message output with enhanced metadata
+    - Keep existing fields: job_id, text, confidence
+    - Add optional fields: text_blocks, tables, preprocessing, image_quality, structure_quality_score, validation_results, anchors, needs_review
+    - Serialize complex objects to JSON strings
+    - _Requirements: 10.1, 10.2, 10.3, 10.4, 10.5_
+  - [x] 11.3 Write integration tests for enhanced OCR worker
+    - Test full pipeline with sample invoice
+    - Test backward compatibility of Redis message format
+    - Test graceful degradation when components fail
+    - _Requirements: 10.1, 10.2, 10.5_
+
+- [x] 12. Implement Structure-Aware Text Building
+  - [x] 12.1 Create workers/ocr/structured_text_builder.py
+    - Implement StructuredTextBuilder class
+    - Implement build() method that uses table structure for table regions
+    - Implement _format_table_region() with column-aligned output
+    - Implement _format_non_table_region() with adaptive row clustering
+    - Add section markers (=== HEADER ===, === LINE ITEMS ===, === TOTALS ===)
+    - _Requirements: 11.1, 11.2, 11.3, 11.4_
+  - [x] 12.2 Update workers/ocr/worker.py to use StructuredTextBuilder
+    - Replace _build_text_from_blocks() with StructuredTextBuilder.build()
+    - Add structured_text field to EnhancedOCRResult
+    - Keep legacy text field for backward compatibility
+    - _Requirements: 11.1, 11.5_
+  - [x] 12.3 Update workers/ocr/models.py to include structured_text in Redis output
+    - Add structured_text field to EnhancedOCRResult
+    - Update to_redis_dict() to include structured_text
+    - _Requirements: 11.5_
+
+- [x] 13. Implement Adaptive Table Parsing
+  - [x] 13.1 Update workers/ocr/table_parser.py with adaptive thresholds
+    - Add calculate_adaptive_thresholds() method using median block dimensions
+    - Add configurable min/max threshold bounds
+    - Update parse() to use adaptive thresholds when not provided
+    - _Requirements: 12.1, 12.2, 12.4_
+  - [x] 13.2 Add PPStructure cell-based parsing
+    - Implement parse_with_ppstructure_cells() method
+    - Map text blocks to PPStructure cell boundaries when available
+    - Fall back to clustering when cell data unavailable
+    - Include full row/cell content in Redis serialization
+    - Fix PPStructure row/col counting (add 1 for zero-based indexing)
+    - Use adaptive nearest-cell threshold based on cell dimensions
+    - _Requirements: 12.3_
+  - [x] 13.3 Update workers/ocr/config.py with threshold configuration
+    - Add TABLE_ROW_THRESHOLD_MIN, TABLE_ROW_THRESHOLD_MAX
+    - Add TABLE_COL_THRESHOLD_MIN, TABLE_COL_THRESHOLD_MAX
+    - _Requirements: 12.4_
+
+- [x] 14. Update LLM Worker to Use Enhanced Metadata
+  - [x] 14.1 Update workers/llm/worker.py to read structured metadata
+    - Read structured_text field, fall back to text
+    - Parse anchors JSON from message
+    - Parse tables JSON from message
+    - Parse validation_results JSON from message
+    - Read needs_review and structure_quality_score
+    - _Requirements: 13.1, 13.2, 13.3, 13.4, 13.5_
+  - [x] 14.2 Implement build_enhanced_prompt() method
+    - Include pre-extracted anchor values as hints
+    - Include table structure information
+    - Include validation status
+    - Format structured text with section markers
+    - _Requirements: 13.2, 13.3_
+  - [x] 14.3 Implement merge_anchor_extractions() method
+    - Merge LLM results with high-confidence anchor extractions
+    - Prefer anchor values for invoice_number, date, totals when confidence > 0.9
+    - _Requirements: 13.2_
+  - [x] 14.4 Propagate quality flags to output
+    - Include needs_review in llm_results stream
+    - Include review_reasons in llm_results stream
+    - Log warning when needs_review is true
+    - _Requirements: 13.5, 14.1, 14.2, 14.3_
+
+- [x] 15. Integration Testing
+  - [x] 15.1 Write end-to-end tests for OCR to LLM pipeline
+    - Test that structured_text is used by LLM worker
+    - Test that anchor values are merged into extraction
+    - Test that quality flags propagate through pipeline
+    - _Requirements: 13.1, 13.2, 14.3_
+
+- [x] 16. Implement OCR Debug Data Storage
+  - [x] 16.1 Create database migration for ocr_debug_data table
+    - Add ocr_debug_data table with columns for each stage output
+    - Include raw_ocr_result, text_blocks, layout_result, anchor_results, table_results
+    - Include preprocessing_metadata, image_quality_metrics, structure_quality_score, validation_results
+    - Include structured_text for final OCR output
+    - Include llm_prompt, llm_raw_response, llm_parsed_result, llm_merged_result for LLM outputs
+    - Add foreign key to jobs table
+    - Add index on job_id for fast lookups
+    - _Requirements: 15.1, 15.2, 15.3, 15.4_
+  - [x] 16.2 Update shared/database/models.py with OCRDebugData model
+    - Define OCRDebugData SQLAlchemy model with all stage columns
+    - Add relationship to Job model
+    - _Requirements: 15.1, 15.2, 15.3, 15.4_
+  - [x] 16.3 Create workers/ocr/debug_data_service.py
+    - Implement store_ocr_debug_data() method to serialize and store OCR stage outputs
+    - Implement store_llm_debug_data() method to update record with LLM outputs
+    - Implement get_debug_data() method to retrieve debug data by job_id
+    - Implement get_debug_data_by_stage() for filtered retrieval
+    - Implement cleanup_old_debug_data() for retention management
+    - _Requirements: 15.1, 15.2, 15.3, 15.5, 15.6_
+  - [x] 16.4 Update workers/ocr/worker.py to store debug data
+    - Initialize OCRDebugDataService in worker
+    - Call store_ocr_debug_data() after all processing stages complete
+    - Store raw_ocr_result directly from PaddleOCR output (preserve original format)
+    - Store structured_text that will be sent to LLM
+    - Wrap in try/except to not block pipeline on failure
+    - _Requirements: 15.1, 15.2, 15.6_
+  - [x] 16.5 Update workers/llm/worker.py to store LLM debug data
+    - Call store_llm_debug_data() after LLM processing
+    - Store llm_prompt (full prompt sent to LLM)
+    - Store llm_raw_response (raw text response from LLM)
+    - Store llm_parsed_result (parsed JSON extraction)
+    - Store llm_merged_result (after merging with anchor extractions)
+    - Wrap in try/except to not block pipeline on failure
+    - _Requirements: 15.3, 15.6_
+  - [x] 16.6 Add debug data configuration to workers/ocr/config.py
+    - Add OCR_DEBUG_DATA_ENABLED setting
+    - Add OCR_DEBUG_DATA_RETENTION_DAYS setting
+    - _Requirements: 15.5_
+
+- [x] 17. Implement OCR Debug Data API
+  - [x] 17.1 Create services/invoice/app/api/v1/endpoints/debug.py
+    - Implement GET /jobs/{job_id}/debug endpoint
+    - Add optional stage query parameter for filtering
+    - Return structured JSON response with all stages
+    - _Requirements: 16.1, 16.2, 16.3_
+  - [x] 17.2 Add admin role authorization to debug endpoint
+    - Use get_current_admin_user dependency
+    - Return 403 for non-admin users
+    - _Requirements: 16.4_
+  - [x] 17.3 Handle missing debug data
+    - Return 404 with appropriate message when debug data not found
+    - _Requirements: 16.5_
+  - [x] 17.4 Register debug router in services/invoice/app/main.py
+    - Add debug router to API v1
+    - _Requirements: 16.1_
+
+- [x] 18. Implement OCR Debug Data UI
+  - [x] 18.1 Create frontend/src/components/OCRDebugPanel.tsx
+    - Create expandable/collapsible sections for each processing stage
+    - Add JSON syntax highlighting for raw data display
+    - Include sections for: raw_ocr_result, text_blocks, layout_result, anchor_results, table_results
+    - Include sections for: preprocessing_metadata, image_quality_metrics, structure_quality_score, validation_results
+    - Include section for structured_text (final OCR output)
+    - Include sections for LLM outputs: llm_prompt, llm_raw_response, llm_parsed_result, llm_merged_result
+    - _Requirements: 17.1, 17.2_
+  - [x] 18.2 Add visual indicators for quality metrics
+    - Show green/yellow/red indicators based on threshold violations
+    - Display pass/fail badges for validation results
+    - _Requirements: 17.4, 17.5_
+  - [x] 18.3 Add comparison view for raw_ocr_result vs text_blocks
+    - Side-by-side display highlighting differences
+    - Show how raw PaddleOCR output transforms to TextBlock format
+    - _Requirements: 17.3_
+  - [x] 18.4 Add comparison view for LLM stages
+    - Show llm_parsed_result vs llm_merged_result to see anchor merge effect
+    - Highlight fields that were overridden by anchor extractions
+    - _Requirements: 17.3_
+  - [x] 18.5 Integrate OCRDebugPanel into job detail page
+    - Show debug panel only for admin users
+    - Fetch debug data from API when panel is expanded
+    - _Requirements: 17.1, 17.6_

@@ -1,10 +1,11 @@
 """Job service proxy endpoints."""
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.middleware.auth import get_current_user, generate_request_id, User
-from app.utils.http_client import http_client
+from app.utils.http_client import http_client, ServiceError
 
 logger = structlog.get_logger()
 
@@ -23,17 +24,17 @@ async def get_invoice_job(
     request_id = generate_request_id()
     
     try:
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="GET",
             service_url=settings.JOB_SERVICE_URL,
             path=f"/v1/invoices/{job_id}",
             user=current_user,
             request_id=request_id
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("get_job_failed", error=str(e), request_id=request_id, user_id=current_user.id, job_id=job_id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "GET_JOB_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)
 
 
 @router.get("/batches/{batch_id}")
@@ -48,17 +49,17 @@ async def get_batch_status(
     request_id = generate_request_id()
     
     try:
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="GET",
             service_url=settings.JOB_SERVICE_URL,
             path=f"/v1/batches/{batch_id}",
             user=current_user,
             request_id=request_id
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("get_batch_failed", error=str(e), request_id=request_id, user_id=current_user.id, batch_id=batch_id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "GET_BATCH_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)
 
 
 @router.get("/batches/{batch_id}/results")
@@ -73,17 +74,17 @@ async def get_batch_results(
     request_id = generate_request_id()
     
     try:
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="GET",
             service_url=settings.JOB_SERVICE_URL,
             path=f"/v1/batches/{batch_id}/results",
             user=current_user,
             request_id=request_id
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("get_batch_results_failed", error=str(e), request_id=request_id, user_id=current_user.id, batch_id=batch_id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "GET_BATCH_RESULTS_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)
 
 
 @router.get("/invoices")
@@ -104,7 +105,7 @@ async def list_invoices(
         if status:
             params["status"] = status
         
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="GET",
             service_url=settings.JOB_SERVICE_URL,
             path="/v1/invoices",
@@ -112,7 +113,7 @@ async def list_invoices(
             request_id=request_id,
             params=params
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("list_invoices_failed", error=str(e), request_id=request_id, user_id=current_user.id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "LIST_INVOICES_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)

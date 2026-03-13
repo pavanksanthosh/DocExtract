@@ -1,10 +1,11 @@
 """Dashboard aggregation endpoints."""
 import structlog
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse
 
 from app.config import settings
 from app.middleware.auth import get_current_user, generate_request_id, User
-from app.utils.http_client import http_client
+from app.utils.http_client import http_client, ServiceError
 
 logger = structlog.get_logger()
 
@@ -26,7 +27,7 @@ async def get_dashboard(current_user: User = Depends(get_current_user)):
     
     try:
         # Call job service for recent invoices
-        recent_invoices = await http_client.call_service(
+        status_code, recent_invoices = await http_client.call_service(
             method="GET",
             service_url=settings.JOB_SERVICE_URL,
             path="/v1/invoices",
@@ -35,20 +36,38 @@ async def get_dashboard(current_user: User = Depends(get_current_user)):
             params={"page": 1, "limit": 10}
         )
         
-        # TODO: Add more aggregations as needed
-        # - Statistics from job service
-        # - User info from auth service
+        # If job service returned an error, still return partial dashboard
+        invoices_data = []
+        if status_code == 200:
+            invoices_data = recent_invoices.get("data", [])
         
-        return {
-            "data": {
-                "recent_invoices": recent_invoices.get("data", []),
-                "user": {
-                    "id": current_user.id,
-                    "email": current_user.email,
-                    "role": current_user.role
+        return JSONResponse(
+            status_code=200,
+            content={
+                "data": {
+                    "recent_invoices": invoices_data,
+                    "user": {
+                        "id": current_user.id,
+                        "email": current_user.email,
+                        "role": current_user.role
+                    }
                 }
             }
-        }
-    except Exception as e:
+        )
+    except ServiceError as e:
         logger.error("dashboard_aggregation_failed", error=str(e), request_id=request_id, user_id=current_user.id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "DASHBOARD_FAILED", "message": str(e)}})
+        # Return partial dashboard with user info even if services fail
+        return JSONResponse(
+            status_code=200,
+            content={
+                "data": {
+                    "recent_invoices": [],
+                    "user": {
+                        "id": current_user.id,
+                        "email": current_user.email,
+                        "role": current_user.role
+                    },
+                    "error": "Some data could not be loaded"
+                }
+            }
+        )

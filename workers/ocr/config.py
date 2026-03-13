@@ -23,10 +23,38 @@ class Settings:
 
     # OCR Configuration
     OCR_LANGUAGE: str = os.getenv("OCR_LANGUAGE", "en")
+    OCR_DET_DB_THRESH: float = float(os.getenv("OCR_DET_DB_THRESH", "0.3"))
+    OCR_USE_DILATION: bool = os.getenv("OCR_USE_DILATION", "true").lower() == "true"
+    OCR_DET_DB_UNCLIP_RATIO: float = float(os.getenv("OCR_DET_DB_UNCLIP_RATIO", "1.8"))
+    OCR_CONFIDENCE_WARN_THRESHOLD: float = float(os.getenv("OCR_CONFIDENCE_WARN_THRESHOLD", "0.85"))
+
+    # Image Quality Thresholds
+    IMAGE_QUALITY_BLUR_THRESHOLD: float = float(os.getenv("IMAGE_QUALITY_BLUR_THRESHOLD", "100"))
+    IMAGE_QUALITY_CONTRAST_MIN: float = float(os.getenv("IMAGE_QUALITY_CONTRAST_MIN", "30"))
+    IMAGE_QUALITY_SKEW_MAX: float = float(os.getenv("IMAGE_QUALITY_SKEW_MAX", "5"))
+
+    # Structure Quality
+    STRUCTURE_QUALITY_MIN: float = float(os.getenv("STRUCTURE_QUALITY_MIN", "0.6"))
+
+    # Table Parsing Thresholds
+    TABLE_ROW_THRESHOLD_MIN: float = float(os.getenv("TABLE_ROW_THRESHOLD_MIN", "5"))
+    TABLE_ROW_THRESHOLD_MAX: float = float(os.getenv("TABLE_ROW_THRESHOLD_MAX", "50"))
+    TABLE_COL_THRESHOLD_MIN: float = float(os.getenv("TABLE_COL_THRESHOLD_MIN", "10"))
+    TABLE_COL_THRESHOLD_MAX: float = float(os.getenv("TABLE_COL_THRESHOLD_MAX", "100"))
+
+    # Validation
+    VALIDATION_TOLERANCE: float = float(os.getenv("VALIDATION_TOLERANCE", "0.01"))
 
     # Logging
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
     LOG_FORMAT: str = os.getenv("LOG_FORMAT", "json")
+
+    # Debug Data Storage
+    OCR_DEBUG_DATA_ENABLED: bool = os.getenv("OCR_DEBUG_DATA_ENABLED", "true").lower() == "true"
+    OCR_DEBUG_DATA_RETENTION_DAYS: int = int(os.getenv("OCR_DEBUG_DATA_RETENTION_DAYS", "30"))
+
+    # Preprocessing Toggle - set to false to disable all preprocessing and use only PaddleOCR
+    OCR_PREPROCESSING_ENABLED: bool = os.getenv("OCR_PREPROCESSING_ENABLED", "false").lower() == "true"
 
     # Worker Info
     WORKER_NAME: str = "ocr-worker"

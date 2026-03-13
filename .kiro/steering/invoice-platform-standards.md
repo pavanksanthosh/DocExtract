@@ -93,3 +93,7 @@ service/app/
 **Config**: `.env` for local (never commit), validate on startup  
 **Orchestration**: Docker Compose (local), resource limits (1 CPU, 2GB RAM)  
 **Scaling**: Horizontal for stateless services, scale workers by queue depth (<100 target)
+
+## 11. Docker Build Guidelines
+
+**Cache Usage**: Do NOT use `--no-cache` flag with `docker build` or `docker-compose build` unless there's a specific reason (e.g., debugging a caching issue or forcing a fresh dependency install). Leverage Docker's layer caching for faster builds.

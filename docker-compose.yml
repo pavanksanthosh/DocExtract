@@ -33,11 +33,12 @@ services:
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-docextract}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-docextract}
-      POSTGRES_DB: ${POSTGRES_DB:-docextract_db}
+      POSTGRES_DB: ${POSTGRES_DB:-docextract}
     ports:
       - "5432:5432"
     volumes:
       - postgres-data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U docextract"]
       interval: 10s
@@ -155,11 +156,11 @@ services:
     networks:
       - docextract-network
 
-  validation-service:
+  config-service:
     build:
-      context: ./services/validation
+      context: ./services/config
       dockerfile: Dockerfile
-    container_name: docextract-validation
+    container_name: docextract-config
     env_file:
       - .env
     expose:
@@ -167,10 +168,8 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
-      redis:
-        condition: service_healthy
     volumes:
-      - ./services/validation:/app
+      - ./services/config:/app
       - ./shared:/app/shared
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8004/health"]
@@ -180,11 +179,11 @@ services:
     networks:
       - docextract-network
 
-  config-service:
+  validation-service:
     build:
-      context: ./services/config
+      context: ./services/validation
       dockerfile: Dockerfile
-    container_name: docextract-config
+    container_name: docextract-validation
     env_file:
       - .env
     expose:
@@ -192,8 +191,10 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
     volumes:
-      - ./services/config:/app
+      - ./services/validation:/app
       - ./shared:/app/shared
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8005/health"]
@@ -220,8 +221,9 @@ services:
     volumes:
       - ./workers/ocr:/app
       - ./shared:/app/shared
+      - ocr-model-cache:/home/appuser/.paddleocr
     deploy:
-      replicas: 2
+      replicas: 1
     networks:
       - docextract-network
 
@@ -239,8 +241,9 @@ services:
     volumes:
       - ./workers/llm:/app
       - ./shared:/app/shared
+      - llm-model-cache:/home/appuser/.cache/huggingface
     deploy:
-      replicas: 2
+      replicas: 1
     networks:
       - docextract-network
 
@@ -256,10 +259,6 @@ services:
       - "3000:3000"
     depends_on:
       - api
-    volumes:
-      - ./frontend:/app
-      - /app/node_modules
-      - /app/.next
     networks:
       - docextract-network
 
@@ -271,3 +270,5 @@ volumes:
   postgres-data:
   redis-data:
   minio-data:
+  llm-model-cache:
+  ocr-model-cache:

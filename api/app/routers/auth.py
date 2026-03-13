@@ -1,11 +1,12 @@
 """Auth service proxy endpoints."""
 import structlog
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, EmailStr
 
 from app.config import settings
 from app.middleware.auth import get_current_user, generate_request_id, User
-from app.utils.http_client import http_client
+from app.utils.http_client import http_client, ServiceError
 
 logger = structlog.get_logger()
 
@@ -41,18 +42,18 @@ async def signup(request: SignupRequest):
     request_id = generate_request_id()
     
     try:
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="POST",
             service_url=settings.AUTH_SERVICE_URL,
             path="/v1/auth/signup",
-            user=None,  # No user for signup
+            user=None,
             request_id=request_id,
             json=request.dict()
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("signup_failed", error=str(e), request_id=request_id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "SIGNUP_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)
 
 
 @router.post("/login")
@@ -64,18 +65,18 @@ async def login(request: LoginRequest):
     request_id = generate_request_id()
     
     try:
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="POST",
             service_url=settings.AUTH_SERVICE_URL,
             path="/v1/auth/login",
-            user=None,  # No user for login
+            user=None,
             request_id=request_id,
             json=request.dict()
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("login_failed", error=str(e), request_id=request_id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "LOGIN_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)
 
 
 @router.post("/refresh")
@@ -87,18 +88,18 @@ async def refresh(request: RefreshRequest):
     request_id = generate_request_id()
     
     try:
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="POST",
             service_url=settings.AUTH_SERVICE_URL,
             path="/v1/auth/refresh",
-            user=None,  # No user for refresh
+            user=None,
             request_id=request_id,
             json=request.dict()
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("refresh_failed", error=str(e), request_id=request_id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "REFRESH_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)
 
 
 @router.post("/pat")
@@ -113,7 +114,7 @@ async def create_pat(
     request_id = generate_request_id()
     
     try:
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="POST",
             service_url=settings.AUTH_SERVICE_URL,
             path="/v1/auth/pat",
@@ -121,10 +122,10 @@ async def create_pat(
             request_id=request_id,
             json=request.dict()
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("create_pat_failed", error=str(e), request_id=request_id, user_id=current_user.id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "CREATE_PAT_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)
 
 
 @router.get("/pat")
@@ -136,17 +137,17 @@ async def list_pats(current_user: User = Depends(get_current_user)):
     request_id = generate_request_id()
     
     try:
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="GET",
             service_url=settings.AUTH_SERVICE_URL,
             path="/v1/auth/pat",
             user=current_user,
             request_id=request_id
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("list_pats_failed", error=str(e), request_id=request_id, user_id=current_user.id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "LIST_PATS_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)
 
 
 @router.delete("/pat/{token_id}")
@@ -161,17 +162,17 @@ async def revoke_pat(
     request_id = generate_request_id()
     
     try:
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="DELETE",
             service_url=settings.AUTH_SERVICE_URL,
             path=f"/v1/auth/pat/{token_id}",
             user=current_user,
             request_id=request_id
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("revoke_pat_failed", error=str(e), request_id=request_id, user_id=current_user.id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "REVOKE_PAT_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)
 
 
 @router.get("/me")
@@ -183,14 +184,14 @@ async def get_current_user_info(current_user: User = Depends(get_current_user)):
     request_id = generate_request_id()
     
     try:
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="GET",
             service_url=settings.AUTH_SERVICE_URL,
             path="/v1/auth/me",
             user=current_user,
             request_id=request_id
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("get_user_info_failed", error=str(e), request_id=request_id, user_id=current_user.id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "GET_USER_INFO_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)

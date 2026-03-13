@@ -16,7 +16,9 @@ The Invoice Extraction Platform is an enterprise-grade system that provides API 
 - **Validation Service** (port 8004): The service that validates extracted invoice data against quality thresholds (internal only)
 - **Config Service** (port 8005): The service that manages system configuration, LLM API keys, and extraction parameters (internal only)
 - **OCR Worker**: A worker process that performs optical character recognition using PaddleOCR
-- **LLM Worker**: A worker process that extracts structured data using large language models
+- **LLM Worker**: A worker process that extracts structured data using language models (SLM by default, LLM if configured)
+- **SLM**: Small Language Model - Qwen2.5-3B Instruct running locally as the default extraction model
+- **LLM**: Large Language Model - Optional cloud-based models (OpenAI, Anthropic, etc.) configured via admin UI
 - **Review UI**: The web-based user interface for reviewing and correcting extracted data
 - **PAT**: Personal Access Token used for API authentication
 - **Job Queue**: The message queue system (Redis Streams) for distributing processing tasks
@@ -83,11 +85,12 @@ The Invoice Extraction Platform is an enterprise-grade system that provides API 
 
 1. WHEN a job is created, THE Job Management Service SHALL push the job to the Job Queue
 2. THE OCR Worker SHALL pull jobs from the queue and perform text extraction using PaddleOCR
-3. WHEN OCR is complete, THE LLM Worker SHALL extract structured fields from the OCR text
-4. THE Validation Service SHALL verify extracted data meets quality thresholds before marking jobs complete
-5. THE Platform SHALL support horizontal scaling of workers based on queue depth **(Phase 2: auto-scaling; Phase 1: fixed 2 OCR + 2 LLM workers)**
+3. WHEN OCR is complete, THE LLM Worker SHALL extract structured fields from the OCR text using Qwen2.5-3B Instruct by default
+4. WHERE an LLM API key is configured via admin UI, THE LLM Worker SHALL use the configured cloud LLM instead of the local SLM
+5. THE Validation Service SHALL verify extracted data meets quality thresholds before marking jobs complete
+6. THE Platform SHALL support horizontal scaling of workers based on queue depth **(Phase 2: auto-scaling; Phase 1: fixed 2 OCR + 2 LLM workers)**
 
-**Phase 1 Note**: Fixed number of workers (2 OCR, 2 LLM). Auto-scaling based on queue depth deferred to Phase 2.
+**Phase 1 Note**: Fixed number of workers (2 OCR, 2 LLM). Auto-scaling based on queue depth deferred to Phase 2. Default extraction uses local Qwen2.5-3B Instruct SLM; cloud LLM is optional.
 
 ### Requirement 6
 
@@ -143,17 +146,19 @@ The Invoice Extraction Platform is an enterprise-grade system that provides API 
 
 ### Requirement 10
 
-**User Story:** As a system administrator, I want an admin dashboard integrated into the main application, so that I can manage LLM API keys and system parameters securely
+**User Story:** As a system administrator, I want an admin dashboard integrated into the main application, so that I can optionally configure cloud LLM API keys and system parameters
 
 #### Acceptance Criteria
 
 1. THE Platform SHALL provide admin dashboard routes accessible only to users with administrator role
 2. THE Review UI SHALL display admin navigation options only to authenticated users with administrator role
-3. THE Admin Dashboard SHALL allow administrators to add, update, and delete LLM API keys securely
-4. THE Admin Dashboard SHALL provide configuration fields for tuning extraction parameters including confidence thresholds, timeout values, and LLM model selection
-5. WHEN an administrator updates configuration, THE Platform SHALL apply changes to active workers within 60 seconds
-6. THE Platform SHALL encrypt LLM API keys at rest in the database using AES-256 encryption
-7. THE Auth Service SHALL enforce role-based access control preventing non-admin users from accessing admin endpoints
+3. THE Admin Dashboard SHALL allow administrators to optionally add, update, and delete cloud LLM API keys securely
+4. THE Admin Dashboard SHALL provide configuration fields for tuning extraction parameters including confidence thresholds, timeout values, and model selection
+5. WHEN an administrator configures a cloud LLM API key, THE Platform SHALL use the cloud LLM for extraction instead of the default local SLM
+6. WHEN no cloud LLM is configured, THE Platform SHALL use Qwen2.5-3B Instruct SLM running locally by default
+7. WHEN an administrator updates configuration, THE Platform SHALL apply changes to active workers within 60 seconds
+8. THE Platform SHALL encrypt cloud LLM API keys at rest in the database using AES-256 encryption
+9. THE Auth Service SHALL enforce role-based access control preventing non-admin users from accessing admin endpoints
 
 ### Requirement 11
 

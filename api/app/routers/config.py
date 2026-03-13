@@ -1,12 +1,13 @@
 """Config service proxy endpoints."""
 import structlog
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from typing import Dict, Any
 
 from app.config import settings
 from app.middleware.auth import get_current_admin_user, generate_request_id, User
-from app.utils.http_client import http_client
+from app.utils.http_client import http_client, ServiceError
 
 logger = structlog.get_logger()
 
@@ -31,17 +32,17 @@ async def get_config(current_user: User = Depends(get_current_admin_user)):
     request_id = generate_request_id()
     
     try:
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="GET",
             service_url=settings.CONFIG_SERVICE_URL,
             path="/v1/config",
             user=current_user,
             request_id=request_id
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("get_config_failed", error=str(e), request_id=request_id, user_id=current_user.id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "GET_CONFIG_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)
 
 
 @router.put("/config")
@@ -56,7 +57,7 @@ async def update_config(
     request_id = generate_request_id()
     
     try:
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="PUT",
             service_url=settings.CONFIG_SERVICE_URL,
             path="/v1/config",
@@ -64,10 +65,10 @@ async def update_config(
             request_id=request_id,
             json=request.dict()
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("update_config_failed", error=str(e), request_id=request_id, user_id=current_user.id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "UPDATE_CONFIG_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)
 
 
 @router.post("/config/llm-keys")
@@ -82,7 +83,7 @@ async def add_llm_key(
     request_id = generate_request_id()
     
     try:
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="POST",
             service_url=settings.CONFIG_SERVICE_URL,
             path="/v1/config/llm-keys",
@@ -90,10 +91,10 @@ async def add_llm_key(
             request_id=request_id,
             json=request.dict()
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("add_llm_key_failed", error=str(e), request_id=request_id, user_id=current_user.id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "ADD_LLM_KEY_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)
 
 
 @router.get("/config/llm-keys")
@@ -105,17 +106,17 @@ async def list_llm_keys(current_user: User = Depends(get_current_admin_user)):
     request_id = generate_request_id()
     
     try:
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="GET",
             service_url=settings.CONFIG_SERVICE_URL,
             path="/v1/config/llm-keys",
             user=current_user,
             request_id=request_id
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("list_llm_keys_failed", error=str(e), request_id=request_id, user_id=current_user.id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "LIST_LLM_KEYS_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)
 
 
 @router.delete("/config/llm-keys/{key_id}")
@@ -130,14 +131,14 @@ async def delete_llm_key(
     request_id = generate_request_id()
     
     try:
-        response = await http_client.call_service(
+        status_code, response = await http_client.call_service(
             method="DELETE",
             service_url=settings.CONFIG_SERVICE_URL,
             path=f"/v1/config/llm-keys/{key_id}",
             user=current_user,
             request_id=request_id
         )
-        return response
-    except Exception as e:
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
         logger.error("delete_llm_key_failed", error=str(e), request_id=request_id, user_id=current_user.id, key_id=key_id)
-        raise HTTPException(status_code=500, detail={"error": {"code": "DELETE_LLM_KEY_FAILED", "message": str(e)}})
+        return JSONResponse(status_code=e.status_code, content=e.detail)

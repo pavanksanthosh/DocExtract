@@ -9,6 +9,7 @@ from app.middleware.internal_auth import verify_internal_token
 from app.repositories import JobRepository, BatchRepository
 from app.schemas import JobResponse, BatchResponse, JobListResponse, InvoiceResultResponse, LineItemResponse
 from shared.database.connection import get_db
+from shared.database.models import OCRDebugData, Job
 
 # Configure structured logging
 structlog.configure(
@@ -121,6 +122,7 @@ async def get_invoice_job(
             "total": job.result.total,
             "currency": job.result.currency,
             "confidence": job.result.confidence,
+            "validation_errors": job.result.validation_errors,
             "line_items": [
                 {
                     "description": item.description,
@@ -230,6 +232,7 @@ async def get_batch_results(
                 "total": job.result.total,
                 "currency": job.result.currency,
                 "confidence": job.result.confidence,
+                "validation_errors": job.result.validation_errors,
                 "line_items": [
                     {
                         "description": item.description,
@@ -290,4 +293,95 @@ async def list_invoices(
         "total": total,
         "page": page,
         "limit": limit
+    }
+
+
+@app.get("/v1/invoices/{job_id}/debug")
+async def get_job_debug_data(
+    request: Request,
+    job_id: str,
+    stage: Optional[str] = Query(None, description="Filter by specific stage name"),
+    db: Session = Depends(get_db)
+):
+    """
+    Get OCR debug data for a job.
+    Requires admin role.
+    
+    Args:
+        job_id: The job UUID
+        stage: Optional stage name to filter (raw_ocr_result, text_blocks, etc.)
+    
+    Returns:
+        Full debug data or specific stage output
+    """
+    # Verify internal token and get user context
+    await verify_internal_token(request)
+    user_id = request.state.user_id
+    user_role = request.state.user_role
+    
+    if not user_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"error": {"code": "MISSING_USER_CONTEXT", "message": "User context not found"}}
+        )
+    
+    # Require admin role
+    if user_role != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": {"code": "FORBIDDEN", "message": "Admin role required to access debug data"}}
+        )
+    
+    # Find the job
+    job = db.query(Job).filter(Job.job_id == job_id).first()
+    
+    if not job:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": {"code": "JOB_NOT_FOUND", "message": "Job not found"}}
+        )
+    
+    # Get debug data
+    debug_data = db.query(OCRDebugData).filter(OCRDebugData.job_id == job.id).first()
+    
+    if not debug_data:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": {"code": "DEBUG_DATA_NOT_FOUND", "message": "Debug data not found for this job"}}
+        )
+    
+    # Build stages dictionary
+    stages = {
+        "raw_ocr_result": debug_data.raw_ocr_result,
+        "text_blocks": debug_data.text_blocks,
+        "layout_result": debug_data.layout_result,
+        "anchor_results": debug_data.anchor_results,
+        "table_results": debug_data.table_results,
+        "preprocessing_metadata": debug_data.preprocessing_metadata,
+        "image_quality_metrics": debug_data.image_quality_metrics,
+        "structure_quality_score": debug_data.structure_quality_score,
+        "validation_results": debug_data.validation_results,
+        "structured_text": debug_data.structured_text,
+        "llm_prompt": debug_data.llm_prompt,
+        "llm_raw_response": debug_data.llm_raw_response,
+        "llm_parsed_result": debug_data.llm_parsed_result,
+        "llm_merged_result": debug_data.llm_merged_result
+    }
+    
+    # Filter by stage if specified
+    if stage:
+        valid_stages = list(stages.keys())
+        if stage not in valid_stages:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail={"error": {"code": "INVALID_STAGE", "message": f"Invalid stage. Valid stages: {', '.join(valid_stages)}"}}
+            )
+        return {"data": {stage: stages[stage]}}
+    
+    return {
+        "data": {
+            "job_id": job_id,
+            "created_at": debug_data.created_at.isoformat() if debug_data.created_at else None,
+            "stages": stages
+        }
     }
