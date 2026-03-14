@@ -84,22 +84,24 @@ class LayoutAnalyzer:
         """
         self._ensure_initialized()
 
-        result = LayoutResult()
+        layout_result = LayoutResult()
 
         if self.structure_engine is None:
-            return result
+            return layout_result
 
         try:
             analysis_image, scale = self._resize_for_analysis(image)
             structure_result = self.structure_engine(analysis_image)
+            if structure_result is None:
+                return layout_result
             if scale != 1.0:
                 self._scale_bboxes(structure_result, 1.0 / scale)
-            result.regions = self._extract_regions(structure_result, image.shape)
-            result.tables = self._extract_tables(structure_result)
+            layout_result.regions = self._extract_regions(structure_result, image.shape)
+            layout_result.tables = self._extract_tables(structure_result)
         except Exception as e:
             logger.warning("layout_analysis_failed", error=str(e))
 
-        return result
+        return layout_result
 
     def _resize_for_analysis(self, image: np.ndarray, max_dim: int = 1920):
         """Resize image if too large for reliable PPStructure detection."""

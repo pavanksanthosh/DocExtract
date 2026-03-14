@@ -118,6 +118,28 @@ async def get_invoice_debug_data(
         return JSONResponse(status_code=e.status_code, content=e.detail)
 
 
+@router.post("/jobs/{job_id}/retry")
+async def retry_job(
+    job_id: str,
+    current_user: User = Depends(get_current_user)
+):
+    """Retry a failed job, skipping quality checks."""
+    request_id = generate_request_id()
+
+    try:
+        status_code, response = await http_client.call_service(
+            method="POST",
+            service_url=settings.JOB_SERVICE_URL,
+            path=f"/v1/jobs/{job_id}/retry",
+            user=current_user,
+            request_id=request_id
+        )
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
+        logger.error("retry_job_failed", error=str(e), request_id=request_id, user_id=current_user.id, job_id=job_id)
+        return JSONResponse(status_code=e.status_code, content=e.detail)
+
+
 @router.get("/invoices")
 async def list_invoices(
     current_user: User = Depends(get_current_user),

@@ -118,7 +118,7 @@ class StructureQualityScorer:
         - Consistency of row structure
         """
         if table_result is None:
-            return 0.5
+            return 0.0
 
         if table_result.num_rows == 0:
             return 0.3
@@ -152,7 +152,7 @@ class StructureQualityScorer:
         - No significant overlaps
         """
         if not layout_result or not layout_result.regions:
-            return 0.5
+            return 0.0
 
         score = 0.5
 

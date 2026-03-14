@@ -6,11 +6,15 @@ import type { QualityData } from '@/lib/types'
 interface QualityWarningBannerProps {
   quality: QualityData
   onReupload?: () => void
+  onRetry?: () => void
+  retrying?: boolean
 }
 
 export default function QualityWarningBanner({
   quality,
   onReupload,
+  onRetry,
+  retrying,
 }: QualityWarningBannerProps) {
   const [expanded, setExpanded] = useState(false)
 
@@ -138,37 +142,49 @@ export default function QualityWarningBanner({
             </div>
           )}
 
-          {/* Re-upload button */}
-          {onReupload && (
-            <div className="mt-4">
-              <button
-                type="button"
-                onClick={onReupload}
-                className={`inline-flex items-center px-3 py-2 border border-transparent text-sm leading-4 font-medium rounded-md shadow-sm text-white ${
-                  isCatastrophic
-                    ? 'bg-red-600 hover:bg-red-700'
-                    : 'bg-yellow-600 hover:bg-yellow-700'
-                } focus:outline-none focus:ring-2 focus:ring-offset-2 ${
-                  isCatastrophic
-                    ? 'focus:ring-red-500'
-                    : 'focus:ring-yellow-500'
-                }`}
-              >
-                <svg
-                  className="-ml-0.5 mr-2 h-4 w-4"
-                  fill="none"
-                  viewBox="0 0 24 24"
-                  stroke="currentColor"
+          {/* Action buttons */}
+          {(onReupload || (isCatastrophic && onRetry)) && (
+            <div className="mt-4 flex gap-3">
+              {isCatastrophic && onRetry && (
+                <button
+                  type="button"
+                  onClick={onRetry}
+                  disabled={retrying}
+                  className="inline-flex items-center px-3 py-2 border border-gray-300 text-sm leading-4 font-medium rounded-md shadow-sm text-gray-700 bg-white hover:bg-gray-50 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-gray-500 disabled:opacity-50"
                 >
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"
-                  />
-                </svg>
-                Re-upload Better Image
-              </button>
+                  {retrying ? 'Processing...' : 'Process Anyway'}
+                </button>
+              )}
+              {onReupload && (
+                <button
+                  type="button"
+                  onClick={onReupload}
+                  className={`inline-flex items-center px-3 py-2 border border-transparent text-sm leading-4 font-medium rounded-md shadow-sm text-white ${
+                    isCatastrophic
+                      ? 'bg-red-600 hover:bg-red-700'
+                      : 'bg-yellow-600 hover:bg-yellow-700'
+                  } focus:outline-none focus:ring-2 focus:ring-offset-2 ${
+                    isCatastrophic
+                      ? 'focus:ring-red-500'
+                      : 'focus:ring-yellow-500'
+                  }`}
+                >
+                  <svg
+                    className="-ml-0.5 mr-2 h-4 w-4"
+                    fill="none"
+                    viewBox="0 0 24 24"
+                    stroke="currentColor"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth={2}
+                      d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"
+                    />
+                  </svg>
+                  Re-upload Better Image
+                </button>
+              )}
             </div>
           )}
         </div>

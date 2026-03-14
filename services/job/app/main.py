@@ -461,6 +461,66 @@ async def get_job_debug_data(
     }
 
 
+@app.post("/v1/jobs/{job_id}/retry")
+async def retry_job(
+    request: Request,
+    job_id: str,
+    db: Session = Depends(get_db),
+):
+    """
+    Retry a failed job with the same image, skipping quality checks.
+    Useful when quality assessment short-circuited but user wants to process anyway.
+    """
+    await verify_internal_token(request)
+    user_id = request.state.user_id
+
+    if not user_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={"error": {"code": "MISSING_USER_CONTEXT", "message": "User context not found"}}
+        )
+
+    user_id = int(user_id)
+    job = JobRepository.get_job_by_id(db, job_id, user_id)
+
+    if not job:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": {"code": "JOB_NOT_FOUND", "message": "Job not found"}}
+        )
+
+    # Reset job status
+    job.status = "pending"
+    job.error_message = None
+    job.completed_at = None
+    job.quality_passed = None
+    job.quality_metrics = None
+    job.quality_issues = None
+    job.short_circuited = None
+
+    # Clear existing results and debug data
+    if job.result:
+        db.delete(job.result)
+    debug_data = db.query(OCRDebugData).filter(OCRDebugData.job_id == job.id).first()
+    if debug_data:
+        db.delete(debug_data)
+
+    db.commit()
+
+    # Re-queue with force_process flag to skip quality short-circuit
+    redis_client.push_job_to_queue({
+        "job_id": job_id,
+        "user_id": str(user_id),
+        "s3_key": job.s3_key,
+        "filename": job.filename,
+        "force_process": "true",
+    })
+
+    logger.info("job_retry_queued", job_id=job_id, user_id=user_id)
+
+    return {"data": {"job_id": job_id, "status": "pending", "message": "Job requeued, skipping quality checks"}}
+
+
 @app.post("/v1/jobs/{job_id}/reprocess")
 async def reprocess_job(
     request: Request,

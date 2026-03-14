@@ -30,6 +30,7 @@ from pipeline import (
     Pipeline,
     PipelineContext,
     PipelineConfig,
+    StageResult,
     QualityStage,
     PreprocessingStage,
     OCRStage,
@@ -310,9 +311,14 @@ class OCRWorker:
 
         return line_items, subtotal, tax, grand_total
 
-    def perform_pipeline_ocr(self, file_content: bytes, job_id: str) -> Tuple[EnhancedOCRResult, bool]:
+    def perform_pipeline_ocr(self, file_content: bytes, job_id: str, skip_quality: bool = False) -> Tuple[EnhancedOCRResult, bool]:
         """
         Perform OCR using the modular pipeline.
+
+        Args:
+            file_content: Raw file bytes
+            job_id: Job UUID string
+            skip_quality: If True, skip quality assessment (for forced retries)
 
         Returns:
             Tuple of (EnhancedOCRResult, short_circuited)
@@ -328,8 +334,25 @@ class OCRWorker:
             image_bytes=file_content,
         )
 
-        # Execute pipeline
-        context = self.pipeline.execute(context)
+        if skip_quality:
+            # Skip quality stage — set defaults and run remaining stages directly
+            context.quality_metrics = {}
+            context.quality_issues = []
+            context.quality_passed = True
+            logger.info("quality_assessment_skipped", job_id=job_id, reason="force_process")
+            # Run only non-quality stages
+            for stage in self.pipeline.stages:
+                if stage.name == "quality_assessment":
+                    continue
+                if not stage.is_enabled(self.pipeline.config):
+                    continue
+                result = stage.execute(context)
+                if result == StageResult.SHORT_CIRCUIT:
+                    context.short_circuited = True
+                    break
+        else:
+            # Execute full pipeline
+            context = self.pipeline.execute(context)
 
         # Check for short-circuit (quality failure)
         if context.short_circuited:
@@ -425,6 +448,76 @@ class OCRWorker:
         structure_score = self.structure_scorer.score(
             context.anchors, primary_table, context.layout_result
         )
+
+        # Short-circuit when the pipeline failed to recover any usable structure.
+        # Skip this check when force processing (user clicked "Process Anyway")
+        missing_required = structure_score.details.get("missing_required", []) if structure_score.details else []
+        regions_detected = structure_score.details.get("regions_detected", 0) if structure_score.details else 0
+        if not skip_quality and structure_score.overall_score < 0.35 and regions_detected == 0 and len(missing_required) >= 2:
+            context.short_circuited = True
+            context.quality_passed = False
+            context.quality_issues = (context.quality_issues or []) + [{
+                "type": "structure",
+                "severity": "critical",
+                "value": structure_score.overall_score,
+                "threshold": 0.35,
+                "message": "Document structure could not be recovered reliably. Please upload a flatter, clearer image.",
+                "correctable": False,
+            }]
+            context.short_circuit_reason = "Critical structure failure"
+            logger.warning(
+                "structure_quality_critical",
+                job_id=job_id,
+                overall_score=structure_score.overall_score,
+                regions_detected=regions_detected,
+                missing_required=missing_required,
+            )
+
+            result = EnhancedOCRResult(
+                job_id=job_id,
+                text="",
+                confidence=0.0,
+                structured_text="",
+                text_blocks=text_blocks,
+                tables=context.table_results,
+                preprocessing=preprocessing_metadata,
+                image_quality=image_quality,
+                structure_quality_score=structure_score,
+                validation_results=ValidationResult(passed=False, checks=[]),
+                anchors=context.anchors,
+                layout=context.layout_result,
+                perspective_corrected="perspective_correction" in applied,
+                needs_review=True,
+                review_reasons=[context.short_circuit_reason],
+                quality_metrics=context.quality_metrics,
+                quality_issues=context.quality_issues,
+                quality_passed=False,
+            )
+
+            if self.debug_enabled:
+                try:
+                    db = SessionLocal()
+                    try:
+                        self.debug_data_service.store_ocr_debug_data(
+                            db=db,
+                            job_id=job_id,
+                            raw_ocr_result=context.ocr_result,
+                            text_blocks=text_blocks,
+                            layout_result=context.layout_result,
+                            anchor_results=context.anchors,
+                            table_results=context.table_results,
+                            preprocessing_metadata=preprocessing_metadata,
+                            image_quality_metrics=image_quality,
+                            structure_quality_score=structure_score,
+                            validation_results=ValidationResult(passed=False, checks=[]),
+                            structured_text=context.structured_text,
+                        )
+                    finally:
+                        db.close()
+                except Exception as e:
+                    logger.error("debug_data_storage_failed", job_id=job_id, error=str(e))
+
+            return result, True
 
         # Validation
         validation_result = ValidationResult(passed=True, checks=[])
@@ -736,20 +829,21 @@ class OCRWorker:
         """Process a single message from the stream."""
         job_id = message_data.get("job_id")
         s3_key = message_data.get("s3_key")
+        force_process = message_data.get("force_process", "false") == "true"
         max_retries = 3
         retry_delays = [1, 2, 4]
 
         for attempt in range(max_retries):
             try:
-                logger.info("processing_job", job_id=job_id, s3_key=s3_key, attempt=attempt + 1)
+                logger.info("processing_job", job_id=job_id, s3_key=s3_key, attempt=attempt + 1, force_process=force_process)
                 self.update_job_status(job_id, "processing")
                 file_content = self.download_file(s3_key)
 
                 # Use pipeline if enabled, otherwise fall back to legacy method
                 if self.pipeline_enabled:
-                    result, short_circuited = self.perform_pipeline_ocr(file_content, job_id)
+                    result, short_circuited = self.perform_pipeline_ocr(file_content, job_id, skip_quality=force_process)
 
-                    if short_circuited:
+                    if short_circuited and not force_process:
                         # Quality failure - update status with quality data
                         self.update_job_status(
                             job_id,
@@ -760,11 +854,6 @@ class OCRWorker:
                             quality_passed=False,
                             short_circuited=True,
                         )
-                        # Push quality report to results stream
-                        redis_data = result.to_redis_dict()
-                        redis_data["short_circuited"] = "true"
-                        redis_data["quality_passed"] = "false"
-                        self.redis_client.xadd("invoice:ocr_results", redis_data)
                         self.redis_client.xack(self.stream_name, self.consumer_group, message_id)
                         logger.info(
                             "job_quality_failed",

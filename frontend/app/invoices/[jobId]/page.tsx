@@ -30,6 +30,7 @@ export default function InvoiceViewerPage() {
   const [loading, setLoading] = useState(true)
   const [polling, setPolling] = useState(false)
   const [reuploadMode, setReuploadMode] = useState(false)
+  const [retrying, setRetrying] = useState(false)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -60,6 +61,18 @@ export default function InvoiceViewerPage() {
 
   const handleReupload = () => {
     fileInputRef.current?.click()
+  }
+
+  const handleRetry = async () => {
+    setRetrying(true)
+    try {
+      await apiClient.retryJob(jobId)
+      await fetchJob()
+    } catch (error) {
+      console.error('Retry failed:', error)
+    } finally {
+      setRetrying(false)
+    }
   }
 
   const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -127,6 +140,8 @@ export default function InvoiceViewerPage() {
                   <QualityWarningBanner
                     quality={job.quality}
                     onReupload={handleReupload}
+                    onRetry={handleRetry}
+                    retrying={retrying}
                   />
                 )}
 
