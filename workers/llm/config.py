@@ -27,6 +27,24 @@ class Settings:
     SLM_MAX_TOKENS: int = int(os.getenv("SLM_MAX_TOKENS", "2000"))
     USE_QUANTIZATION: bool = os.getenv("USE_QUANTIZATION", "false").lower() == "true"
 
+    # Job Processing Timeout (seconds)
+    JOB_TIMEOUT_SECONDS: int = int(os.getenv("JOB_TIMEOUT_SECONDS", "300"))  # 5 minutes
+    
+    # LLM Inference Timeout (seconds) - timeout for a single model.generate() call
+    INFERENCE_TIMEOUT_SECONDS: int = int(os.getenv("INFERENCE_TIMEOUT_SECONDS", "180"))  # 3 minutes
+
+    # Retry and Dead-Letter Queue Configuration
+    MAX_RETRIES: int = int(os.getenv("MAX_RETRIES", "3"))
+    DLQ_STREAM_NAME: str = os.getenv("DLQ_STREAM_NAME", "invoice:llm_dlq")
+
+    # Pending Message Recovery Configuration
+    PENDING_IDLE_TIME_MS: int = int(os.getenv("PENDING_IDLE_TIME_MS", "60000"))  # 60 seconds
+    PENDING_CHECK_INTERVAL: int = int(os.getenv("PENDING_CHECK_INTERVAL", "10"))
+
+    # Orphan Consumer Cleanup Configuration
+    ORPHAN_CONSUMER_IDLE_MS: int = int(os.getenv("ORPHAN_CONSUMER_IDLE_MS", "300000"))  # 5 minutes
+    ORPHAN_CLEANUP_INTERVAL_SECONDS: int = int(os.getenv("ORPHAN_CLEANUP_INTERVAL_SECONDS", "60"))
+
     # Logging
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
     LOG_FORMAT: str = os.getenv("LOG_FORMAT", "json")

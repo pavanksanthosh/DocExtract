@@ -600,3 +600,84 @@ class TableParser:
             return [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
         
         return [[0, 0], [0, 0], [0, 0], [0, 0]]
+
+    def parse_from_text_blocks(
+        self,
+        text_blocks: List[TextBlock],
+        min_rows: int = 3,
+        min_cols: int = 2
+    ) -> Optional[TableResult]:
+        """
+        Heuristically detect and parse a table from text blocks without layout analysis.
+        
+        Uses row/column clustering to identify table-like structures in the text.
+        Looks for regions with consistent row/column alignment.
+        
+        Args:
+            text_blocks: All text blocks from OCR
+            min_rows: Minimum rows to consider as a table
+            min_cols: Minimum columns to consider as a table
+            
+        Returns:
+            TableResult if a table is detected, None otherwise
+        """
+        if not text_blocks or len(text_blocks) < min_rows * min_cols:
+            return None
+        
+        # Calculate adaptive thresholds
+        row_thresh, col_thresh = self.calculate_adaptive_thresholds(text_blocks)
+        
+        # Cluster all blocks into rows
+        rows = self.cluster_into_rows(text_blocks, row_thresh)
+        
+        if len(rows) < min_rows:
+            return None
+        
+        # Find rows that have consistent column structure (potential table rows)
+        # A table typically has rows with similar number of columns
+        row_col_counts = []
+        for row_blocks in rows:
+            cols = self.cluster_into_columns(row_blocks, col_thresh)
+            row_col_counts.append((len(cols), row_blocks))
+        
+        # Find the most common column count (excluding single-column rows)
+        col_count_freq = {}
+        for col_count, _ in row_col_counts:
+            if col_count >= min_cols:
+                col_count_freq[col_count] = col_count_freq.get(col_count, 0) + 1
+        
+        if not col_count_freq:
+            return None
+        
+        # Get the most frequent column count
+        target_col_count = max(col_count_freq.keys(), key=lambda k: col_count_freq[k])
+        
+        # Filter rows that match the target column count (with some tolerance)
+        table_rows_blocks = []
+        for col_count, row_blocks in row_col_counts:
+            if abs(col_count - target_col_count) <= 1:  # Allow ±1 column tolerance
+                table_rows_blocks.append(row_blocks)
+        
+        if len(table_rows_blocks) < min_rows:
+            return None
+        
+        # Flatten to get all table blocks
+        table_blocks = []
+        for row_blocks in table_rows_blocks:
+            table_blocks.extend(row_blocks)
+        
+        # Calculate table bounding box
+        all_x = []
+        all_y = []
+        for block in table_blocks:
+            for point in block.bounding_box:
+                all_x.append(point[0])
+                all_y.append(point[1])
+        
+        if not all_x or not all_y:
+            return None
+        
+        table_bbox = [min(all_x), min(all_y), max(all_x), max(all_y)]
+        
+        # Now parse the detected table region
+        return self.parse(table_bbox, table_blocks)

@@ -97,3 +97,9 @@ service/app/
 ## 11. Docker Build Guidelines
 
 **Cache Usage**: Do NOT use `--no-cache` flag with `docker build` or `docker-compose build` unless there's a specific reason (e.g., debugging a caching issue or forcing a fresh dependency install). Leverage Docker's layer caching for faster builds.
+
+**Volume Mounts**: All services have their code mounted as volumes in docker-compose.yml. This means:
+- For code changes (Python, TypeScript, etc.): Just `docker-compose restart <service>` - NO rebuild needed
+- Only rebuild when: Dockerfile changes, requirements.txt/package.json changes, or new system dependencies needed
+- Workers (llm-worker, ocr-worker) and services all have `./service:/app` volume mounts
+- A restart picks up code changes immediately without the overhead of rebuilding images

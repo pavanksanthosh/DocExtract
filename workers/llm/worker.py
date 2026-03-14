@@ -6,8 +6,12 @@ import redis
 import time
 import json
 import os
+import signal
+import threading
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
 from sqlalchemy.orm import Session
 from typing import Optional, Dict
+from datetime import datetime
 import torch
 from transformers import AutoTokenizer, AutoModelForCausalLM
 
@@ -100,14 +104,14 @@ class LocalSLMClient:
             raise
     
     def generate(self, prompt: str) -> str:
-        """Generate response from local SLM."""
+        """Generate response from local SLM with timeout protection."""
         if self.model is None:
             self.load_model()
         
         try:
             # Format prompt for chat model
             messages = [
-                {"role": "system", "content": "You are an invoice data extraction assistant. Extract structured data from invoice text and return only valid JSON."},
+                {"role": "system", "content": "You are an invoice data extraction assistant. Extract structured data from invoice text and return only valid JSON. No markdown, no explanation."},
                 {"role": "user", "content": prompt}
             ]
             
@@ -121,22 +125,37 @@ class LocalSLMClient:
             # Tokenize
             inputs = self.tokenizer(text, return_tensors="pt").to(self.device)
             
-            # Generate
-            with torch.no_grad():
-                outputs = self.model.generate(
-                    **inputs,
-                    max_new_tokens=settings.SLM_MAX_TOKENS,
-                    temperature=settings.SLM_TEMPERATURE,
-                    do_sample=True,
-                    top_p=0.95,
-                    pad_token_id=self.tokenizer.eos_token_id
-                )
+            # Generate with timeout wrapper
+            def _generate_sync():
+                with torch.no_grad():
+                    return self.model.generate(
+                        **inputs,
+                        max_new_tokens=settings.SLM_MAX_TOKENS,
+                        temperature=settings.SLM_TEMPERATURE,
+                        do_sample=True,
+                        top_p=0.95,
+                        pad_token_id=self.tokenizer.eos_token_id
+                    )
+            
+            # Run generation in a thread with timeout
+            with ThreadPoolExecutor(max_workers=1) as executor:
+                future = executor.submit(_generate_sync)
+                try:
+                    outputs = future.result(timeout=settings.INFERENCE_TIMEOUT_SECONDS)
+                except FuturesTimeoutError:
+                    logger.error(
+                        "inference_timeout",
+                        timeout_seconds=settings.INFERENCE_TIMEOUT_SECONDS
+                    )
+                    raise TimeoutError(f"LLM inference timed out after {settings.INFERENCE_TIMEOUT_SECONDS} seconds")
             
             # Decode
             response = self.tokenizer.decode(outputs[0][inputs.input_ids.shape[1]:], skip_special_tokens=True)
             
             return response.strip()
             
+        except TimeoutError:
+            raise  # Re-raise timeout errors
         except Exception as e:
             logger.error("slm_generation_failed", error=str(e))
             raise
@@ -173,9 +192,7 @@ class LLMWorker:
         self.consumer_group = "llm-workers"
         self.consumer_name = f"llm-worker-{int(time.time())}"
         
-        # Pending message recovery config
-        self.pending_idle_time_ms = 60000  # Reclaim messages idle for 60 seconds
-        self.pending_check_interval = 10  # Check for pending messages every 10 iterations
+        # Pending message recovery counter (interval from settings)
         self.pending_check_counter = 0
         
         self._ensure_consumer_group()
@@ -193,6 +210,189 @@ class LLMWorker:
         except redis.ResponseError as e:
             if "BUSYGROUP" not in str(e):
                 logger.error("consumer_group_creation_failed", error=str(e))
+
+    def _get_delivery_count(self, message_id: str) -> int:
+        """Get the delivery count for a specific message from XPENDING.
+        
+        Args:
+            message_id: The Redis stream message ID
+            
+        Returns:
+            Number of times the message has been delivered, defaults to 1 if not found
+        """
+        try:
+            # Query XPENDING for the specific message ID range
+            pending = self.redis_client.xpending_range(
+                self.stream_name,
+                self.consumer_group,
+                min=message_id,
+                max=message_id,
+                count=1
+            )
+            
+            if pending and len(pending) > 0:
+                # pending entry format: {'message_id': ..., 'consumer': ..., 'time_since_delivered': ..., 'times_delivered': ...}
+                entry = pending[0]
+                return entry.get("times_delivered", 1)
+            
+            return 1
+        except Exception as e:
+            logger.warning("get_delivery_count_failed", message_id=message_id, error=str(e))
+            return 1
+
+    def _move_to_dlq(self, message_id: str, message_data: dict, retry_count: int, error_message: str):
+        """Move a failed message to the dead-letter queue.
+        
+        Args:
+            message_id: The Redis stream message ID
+            message_data: The original message data
+            retry_count: Number of delivery attempts
+            error_message: The error that caused the final failure
+        """
+        job_id = message_data.get("job_id", "unknown")
+        
+        try:
+            # Build DLQ entry with all relevant information
+            dlq_entry = {
+                "original_message_id": message_id,
+                "job_id": job_id,
+                "original_data": json.dumps(message_data),
+                "retry_count": str(retry_count),
+                "error_message": error_message,
+                "failed_at": datetime.utcnow().isoformat(),
+                "consumer": self.consumer_name
+            }
+            
+            # Add to DLQ stream
+            self.redis_client.xadd(settings.DLQ_STREAM_NAME, dlq_entry)
+            
+            # Update job status in database
+            self.update_job_status(
+                job_id,
+                "failed",
+                f"Moved to dead-letter queue after {retry_count} retries: {error_message}"
+            )
+            
+            # Acknowledge original message to remove from pending
+            self.redis_client.xack(self.stream_name, self.consumer_group, message_id)
+            
+            logger.warning(
+                "message_moved_to_dlq",
+                job_id=job_id,
+                message_id=message_id,
+                retry_count=retry_count,
+                error=error_message,
+                dlq_stream=settings.DLQ_STREAM_NAME
+            )
+            
+        except Exception as e:
+            logger.error(
+                "dlq_move_failed",
+                job_id=job_id,
+                message_id=message_id,
+                error=str(e)
+            )
+            # Still try to acknowledge to prevent infinite loop
+            try:
+                self.redis_client.xack(self.stream_name, self.consumer_group, message_id)
+            except Exception:
+                pass
+
+    def _handle_timeout(self, job_id: str, message_id: str, start_time: float):
+        """Handle job processing timeout.
+        
+        Args:
+            job_id: The job UUID
+            message_id: The Redis stream message ID
+            start_time: The timestamp when processing started
+        """
+        elapsed = time.time() - start_time
+        
+        logger.error(
+            "job_timeout",
+            job_id=job_id,
+            message_id=message_id,
+            elapsed_seconds=round(elapsed, 2),
+            timeout_seconds=settings.JOB_TIMEOUT_SECONDS
+        )
+        
+        # Update database status to timeout
+        self.update_job_status(
+            job_id,
+            "timeout",
+            f"Job timed out after {elapsed:.1f} seconds (limit: {settings.JOB_TIMEOUT_SECONDS}s)"
+        )
+        
+        # Acknowledge message to prevent reprocessing
+        try:
+            self.redis_client.xack(self.stream_name, self.consumer_group, message_id)
+        except Exception as e:
+            logger.error("timeout_ack_failed", job_id=job_id, message_id=message_id, error=str(e))
+
+    def _check_timeout(self, stage: str, start_time: float):
+        """Check if job processing has exceeded the timeout threshold.
+        
+        Args:
+            stage: The current processing stage name
+            start_time: The timestamp when processing started
+            
+        Raises:
+            TimeoutError: If elapsed time exceeds JOB_TIMEOUT_SECONDS
+        """
+        elapsed = time.time() - start_time
+        if elapsed > settings.JOB_TIMEOUT_SECONDS:
+            raise TimeoutError(f"Job timed out at stage '{stage}' after {elapsed:.1f}s")
+
+    def _cleanup_orphan_consumers(self):
+        """Remove inactive consumers from the consumer group.
+        
+        Identifies consumers that have been idle longer than ORPHAN_CONSUMER_IDLE_MS
+        and removes them to prevent accumulation of stale consumer entries.
+        """
+        try:
+            # Get all consumers in the group
+            consumers = self.redis_client.xinfo_consumers(
+                self.stream_name,
+                self.consumer_group
+            )
+            
+            orphans_deleted = 0
+            for consumer in consumers:
+                consumer_name = consumer.get("name")
+                idle_time = consumer.get("idle", 0)
+                
+                # Skip self
+                if consumer_name == self.consumer_name:
+                    continue
+                
+                # Check if orphan (idle too long)
+                if idle_time > settings.ORPHAN_CONSUMER_IDLE_MS:
+                    try:
+                        self.redis_client.xgroup_delconsumer(
+                            self.stream_name,
+                            self.consumer_group,
+                            consumer_name
+                        )
+                        orphans_deleted += 1
+                        
+                        logger.info(
+                            "orphan_consumer_deleted",
+                            consumer=consumer_name,
+                            idle_time_ms=idle_time,
+                            threshold_ms=settings.ORPHAN_CONSUMER_IDLE_MS
+                        )
+                    except Exception as e:
+                        logger.warning(
+                            "orphan_consumer_delete_failed",
+                            consumer=consumer_name,
+                            error=str(e)
+                        )
+            
+            if orphans_deleted > 0:
+                logger.info("orphan_cleanup_completed", deleted_count=orphans_deleted)
+                
+        except Exception as e:
+            logger.error("orphan_cleanup_failed", error=str(e))
     
     def get_llm_config(self) -> Dict[str, Optional[str]]:
         """Get LLM configuration from database with caching."""
@@ -271,20 +471,73 @@ class LLMWorker:
     
     def build_prompt(self, ocr_text: str) -> str:
         """Build prompt for LLM."""
-        prompt = f"""Convert this invoice OCR text into structured JSON. 
+        prompt = f"""Extract invoice data from the OCR text and return exactly one valid JSON object.
 
-IMPORTANT: Include ALL information from the text. Do not filter or omit any data.
-- Extract every key-value pair you can identify
-- Include all line items with all their columns
-- Preserve all identifiers, codes, numbers, dates, names, addresses
-- Include tax details (GSTIN, HSN, SAC, SGST, CGST, IGST, VAT, etc.)
-- Include bank details, payment terms, references
-- Detect currency from symbols (₹, $, €, £) or text (INR, USD, Rs., etc.)
+CRITICAL: You MUST preserve ALL text from the OCR output. Every piece of information must appear in the JSON response - either in the required fields, line_items, or extra_fields. Do not discard any data.
 
-OCR Text:
-{ocr_text}
+You must always include these top-level fields:
+- invoice_number
+- date
+- vendor
+- total
+- currency
+- line_items
+- extra_fields
 
-Return ONLY valid JSON with all extracted data, no markdown formatting."""
+Schema:
+{{
+  "invoice_number": string | null,
+  "date": string | null,
+  "vendor": string | null,
+  "total": number | null,
+  "currency": string | null,
+  "line_items": [
+    {{
+      "description": string | null,
+      "quantity": number | null,
+      "unit_price": number | null,
+      "total": number | null
+    }}
+  ],
+  "extra_fields": {{}}
+}}
+
+Rules:
+1. Return only valid JSON. No markdown. No explanation.
+2. Do not rename the required top-level fields.
+3. If a required field is missing, use null.
+4. Map the invoice grand total payable amount to "total".
+5. EVERY field from OCR that doesn't fit required fields MUST go into "extra_fields".
+6. Do not discard ANY information - all OCR text must be captured somewhere in the output.
+7. Do not invent values.
+8. Keep dates exactly as seen unless normalization is obvious and safe.
+9. Keep line items separate; do not merge rows.
+10. If multiple totals exist, prefer grand total over subtotal / before-tax total.
+11. For unrecognized fields, use the OCR text as the key name in extra_fields.
+
+For "extra_fields", include ALL additional information such as:
+- gstin, pan_no, cin, tan
+- invoice_type, invoice_category
+- seller_details (name, address, phone, email)
+- buyer_details / receiver_details (name, address, phone, email)
+- shipping_address, billing_address
+- tax_details, tax_breakdown
+- subtotal, total_before_tax, discount
+- sgst, cgst, igst, vat, cess
+- bank_details (account, ifsc, branch)
+- payment_terms, due_date
+- acknowledgement_no, acknowledgement_date
+- irn, e_way_bill_no
+- vehicle_no, transport_details
+- place_of_supply, place_of_delivery
+- hsn_codes, sac_codes
+- terms_conditions
+- contact_numbers
+- signatures, authorized_signatory
+- ANY other text visible in the OCR output
+
+OCR text:
+{ocr_text}"""
         
         return prompt
 
@@ -309,15 +562,68 @@ Return ONLY valid JSON with all extracted data, no markdown formatting."""
         """
         prompt_parts = []
         
-        prompt_parts.append("""Convert this invoice OCR text into structured JSON.
+        prompt_parts.append("""Extract invoice data from the OCR text and return exactly one valid JSON object.
 
-IMPORTANT: Include ALL information from the text. Do not filter or omit any data.
-- Extract every key-value pair you can identify
-- Include all line items with all their columns  
-- Preserve all identifiers, codes, numbers, dates, names, addresses
-- Include tax details (GSTIN, HSN, SAC, SGST, CGST, IGST, VAT, etc.)
-- Include bank details, payment terms, references
-- Detect currency from symbols (₹, $, €, £) or text (INR, USD, Rs., etc.)
+You must always include these top-level fields:
+- invoice_number
+- date
+- vendor
+- total
+- currency
+- line_items
+- extra_fields
+
+Schema:
+{
+  "invoice_number": string | null,
+  "date": string | null,
+  "vendor": string | null,
+  "total": number | null,
+  "currency": string | null,
+  "line_items": [
+    {
+      "description": string | null,
+      "quantity": number | null,
+      "unit_price": number | null,
+      "total": number | null
+    }
+  ],
+  "extra_fields": {}
+}
+
+Rules:
+1. Return only valid JSON. No markdown. No explanation.
+2. Do not rename the required top-level fields.
+3. If a required field is missing, use null.
+4. Map the invoice grand total payable amount to "total".
+5. Put every other useful OCR field into "extra_fields".
+6. Preserve all identifiable information from OCR text inside either:
+   - the required fields
+   - line_items
+   - extra_fields
+7. Do not invent values.
+8. Keep dates exactly as seen unless normalization is obvious and safe.
+9. Keep line items separate; do not merge rows.
+10. If multiple totals exist, prefer grand total over subtotal / before-tax total.
+
+For "extra_fields", include any additional information such as:
+- gstin
+- pan_no
+- invoice_type
+- receiver_details
+- tax_details
+- subtotal / total_before_tax
+- sgst / cgst / igst
+- bank_details
+- acknowledgement_no
+- acknowledgement_date
+- irn
+- vehicle_no
+- place_of_supply
+- place_of_delivery
+- terms_conditions
+- contact_numbers
+- any other clearly identifiable fields
 """)
 
         # Add pre-extracted anchor values as hints
@@ -565,136 +871,188 @@ IMPORTANT: Include ALL information from the text. Do not filter or omit any data
         finally:
             db.close()
     
-    def process_message(self, message_id: str, message_data: dict):
-        """Process a single message from the stream using enhanced OCR metadata."""
-        job_id = message_data.get("job_id")
+    def process_message(self, message_id: str, message_data: dict, delivery_count: int = 1):
+        """Process a single message from the stream using enhanced OCR metadata.
+        
+        Args:
+            message_id: The Redis stream message ID
+            message_data: The message payload from the stream
+            delivery_count: Number of times this message has been delivered (for retry tracking)
+        """
+        job_id = message_data.get("job_id", "unknown")
+        start_time = time.time()
+        
+        # Log message received
+        logger.info(
+            "message_received",
+            job_id=job_id,
+            message_id=message_id,
+            retry_count=delivery_count
+        )
+        
+        # Check if already exceeded max retries - move to DLQ
+        if delivery_count > settings.MAX_RETRIES:
+            self._move_to_dlq(message_id, message_data, delivery_count, "Max retries exceeded")
+            return
+        
         confidence = message_data.get("confidence", "1.0")
         
-        # Read enhanced metadata (new fields)
-        structured_text = message_data.get("structured_text")
-        legacy_text = message_data.get("text")
-        anchors_json = message_data.get("anchors")
-        tables_json = message_data.get("tables")
-        validation_json = message_data.get("validation_results")
-        needs_review = message_data.get("needs_review", "false").lower() == "true"
-        review_reasons_json = message_data.get("review_reasons")
-        structure_quality_score = message_data.get("structure_quality_score")
-        
-        # Parse JSON metadata
-        anchors = json.loads(anchors_json) if anchors_json else None
-        tables = json.loads(tables_json) if tables_json else None
-        validation_results = json.loads(validation_json) if validation_json else None
-        review_reasons = json.loads(review_reasons_json) if review_reasons_json else []
-        
-        # Use structured_text if available, fall back to legacy text
-        ocr_text = structured_text if structured_text else legacy_text
-        use_enhanced = structured_text is not None
-        
-        max_retries = 3
-        retry_delays = [1, 2, 4]
-        
-        # Log warning if needs review
-        if needs_review:
-            logger.warning(
-                "job_needs_review",
+        try:
+            # Stage: Parse message data
+            self._check_timeout("parse_message", start_time)
+            
+            # Read enhanced metadata (new fields)
+            structured_text = message_data.get("structured_text")
+            legacy_text = message_data.get("text")
+            anchors_json = message_data.get("anchors")
+            tables_json = message_data.get("tables")
+            validation_json = message_data.get("validation_results")
+            needs_review = message_data.get("needs_review", "false").lower() == "true"
+            review_reasons_json = message_data.get("review_reasons")
+            structure_quality_score = message_data.get("structure_quality_score")
+            
+            # Parse JSON metadata
+            anchors = json.loads(anchors_json) if anchors_json else None
+            tables = json.loads(tables_json) if tables_json else None
+            validation_results = json.loads(validation_json) if validation_json else None
+            review_reasons = json.loads(review_reasons_json) if review_reasons_json else []
+            
+            # Use structured_text if available, fall back to legacy text
+            ocr_text = structured_text if structured_text else legacy_text
+            use_enhanced = structured_text is not None
+            
+            # Log warning if needs review
+            if needs_review:
+                logger.warning(
+                    "job_needs_review",
+                    job_id=job_id,
+                    reasons=review_reasons,
+                    structure_quality_score=structure_quality_score
+                )
+            
+            # Stage: Build prompt
+            self._check_timeout("build_prompt", start_time)
+            
+            if use_enhanced and (anchors or tables or validation_results):
+                prompt = self.build_enhanced_prompt(
+                    ocr_text, anchors, tables, validation_results
+                )
+            else:
+                prompt = self.build_prompt(ocr_text)
+            
+            # Get LLM config for logging
+            config = self.get_llm_config()
+            llm_provider = config.get("llm_provider", "local_slm")
+            
+            # Log inference starting
+            logger.info(
+                "llm_inference_starting",
                 job_id=job_id,
-                reasons=review_reasons,
-                structure_quality_score=structure_quality_score
+                prompt_length=len(prompt) if prompt else 0,
+                llm_provider=llm_provider,
+                use_enhanced=use_enhanced
             )
-        
-        for attempt in range(max_retries):
+            
+            # Stage: LLM inference
+            self._check_timeout("pre_inference", start_time)
+            inference_start = time.time()
+            
+            extracted_data, raw_response = self._extract_with_prompt_debug(prompt)
+            
+            inference_time = time.time() - inference_start
+            
+            # Log inference completed
+            logger.info(
+                "llm_inference_completed",
+                job_id=job_id,
+                response_length=len(raw_response) if raw_response else 0,
+                inference_time_seconds=round(inference_time, 2)
+            )
+            
+            # Stage: Post-processing
+            self._check_timeout("post_processing", start_time)
+            
+            # Store pre-merge result for debug
+            parsed_result = extracted_data.copy()
+            
+            # Merge with high-confidence anchor extractions
+            if anchors:
+                extracted_data = self.merge_anchor_extractions(extracted_data, anchors)
+            
+            # Store LLM debug data
             try:
+                self._store_llm_debug_data(
+                    job_id=job_id,
+                    llm_prompt=prompt,
+                    llm_raw_response=raw_response,
+                    llm_parsed_result=parsed_result,
+                    llm_merged_result=extracted_data
+                )
+            except Exception as debug_err:
+                logger.error("llm_debug_storage_error", job_id=job_id, error=str(debug_err))
+            
+            # Build result payload
+            result_payload = {
+                "job_id": job_id,
+                "extracted_data": json.dumps(extracted_data),
+                "confidence": confidence
+            }
+            
+            # Propagate quality flags
+            if needs_review:
+                result_payload["needs_review"] = "true"
+                result_payload["review_reasons"] = json.dumps(review_reasons)
+            
+            if structure_quality_score:
+                result_payload["structure_quality_score"] = structure_quality_score
+            
+            # Push result to next stream
+            self.redis_client.xadd("invoice:llm_results", result_payload)
+            
+            # Update job status
+            self.update_job_status(job_id, "llm_complete")
+            
+            # Acknowledge message
+            total_time = time.time() - start_time
+            self.redis_client.xack(self.stream_name, self.consumer_group, message_id)
+            
+            logger.info(
+                "message_acknowledged",
+                job_id=job_id,
+                message_id=message_id,
+                total_processing_time_seconds=round(total_time, 2),
+                used_enhanced_prompt=use_enhanced,
+                merged_anchors=anchors is not None
+            )
+            
+        except TimeoutError as e:
+            # Handle timeout - update DB and acknowledge to prevent reprocessing
+            self._handle_timeout(job_id, message_id, start_time)
+            
+        except Exception as e:
+            elapsed = time.time() - start_time
+            logger.error(
+                "job_processing_failed",
+                job_id=job_id,
+                message_id=message_id,
+                delivery_count=delivery_count,
+                elapsed_seconds=round(elapsed, 2),
+                error=str(e),
+                stage="processing"
+            )
+            
+            # Check if we should move to DLQ or leave for reclaim
+            if delivery_count >= settings.MAX_RETRIES:
+                self._move_to_dlq(message_id, message_data, delivery_count, str(e))
+            else:
+                # Leave message pending for reclaim by another worker
                 logger.info(
-                    "processing_job",
+                    "message_left_pending_for_reclaim",
                     job_id=job_id,
-                    text_length=len(ocr_text) if ocr_text else 0,
-                    use_enhanced=use_enhanced,
-                    has_anchors=anchors is not None,
-                    has_tables=tables is not None,
-                    attempt=attempt + 1
+                    message_id=message_id,
+                    delivery_count=delivery_count,
+                    max_retries=settings.MAX_RETRIES
                 )
-                
-                # Build prompt based on available metadata
-                if use_enhanced and (anchors or tables or validation_results):
-                    prompt = self.build_enhanced_prompt(
-                        ocr_text, anchors, tables, validation_results
-                    )
-                else:
-                    prompt = self.build_prompt(ocr_text)
-                
-                # Extract with LLM using the appropriate prompt
-                extracted_data, raw_response = self._extract_with_prompt_debug(prompt)
-                
-                # Store pre-merge result for debug
-                parsed_result = extracted_data.copy()
-                
-                # Merge with high-confidence anchor extractions
-                if anchors:
-                    extracted_data = self.merge_anchor_extractions(extracted_data, anchors)
-                
-                # Store LLM debug data
-                try:
-                    self._store_llm_debug_data(
-                        job_id=job_id,
-                        llm_prompt=prompt,
-                        llm_raw_response=raw_response,
-                        llm_parsed_result=parsed_result,
-                        llm_merged_result=extracted_data
-                    )
-                except Exception as debug_err:
-                    logger.error("llm_debug_storage_error", job_id=job_id, error=str(debug_err))
-                
-                # Build result payload
-                result_payload = {
-                    "job_id": job_id,
-                    "extracted_data": json.dumps(extracted_data),
-                    "confidence": confidence
-                }
-                
-                # Propagate quality flags
-                if needs_review:
-                    result_payload["needs_review"] = "true"
-                    result_payload["review_reasons"] = json.dumps(review_reasons)
-                
-                if structure_quality_score:
-                    result_payload["structure_quality_score"] = structure_quality_score
-                
-                # Push result to next stream
-                self.redis_client.xadd("invoice:llm_results", result_payload)
-                
-                # Update job status
-                self.update_job_status(job_id, "llm_complete")
-                
-                # Acknowledge message
-                self.redis_client.xack(self.stream_name, self.consumer_group, message_id)
-                
-                logger.info(
-                    "job_processed_successfully",
-                    job_id=job_id,
-                    used_enhanced_prompt=use_enhanced,
-                    merged_anchors=anchors is not None
-                )
-                return
-                
-            except Exception as e:
-                logger.error(
-                    "job_processing_failed",
-                    job_id=job_id,
-                    attempt=attempt + 1,
-                    error=str(e)
-                )
-                
-                if attempt < max_retries - 1:
-                    time.sleep(retry_delays[attempt])
-                else:
-                    # All retries failed
-                    self.update_job_status(
-                        job_id,
-                        "failed",
-                        f"LLM extraction failed after {max_retries} attempts: {str(e)}"
-                    )
-                    # Acknowledge to remove from queue
-                    self.redis_client.xack(self.stream_name, self.consumer_group, message_id)
 
     def _extract_with_prompt(self, prompt: str) -> dict:
         """Extract data using the given prompt with configured LLM."""
@@ -831,7 +1189,7 @@ IMPORTANT: Include ALL information from the text. Do not filter or omit any data
                 self.stream_name,
                 self.consumer_group,
                 self.consumer_name,
-                min_idle_time=self.pending_idle_time_ms,
+                min_idle_time=settings.PENDING_IDLE_TIME_MS,
                 start_id="0-0",
                 count=10
             )
@@ -840,12 +1198,14 @@ IMPORTANT: Include ALL information from the text. Do not filter or omit any data
                 claimed_messages = result[1]
                 if claimed_messages:
                     logger.info(
-                        "pending_messages_recovered",
+                        "pending_messages_claimed",
                         count=len(claimed_messages),
                         consumer=self.consumer_name
                     )
                     for message_id, message_data in claimed_messages:
-                        self.process_message(message_id, message_data)
+                        # Get delivery count for retry tracking
+                        delivery_count = self._get_delivery_count(message_id)
+                        self.process_message(message_id, message_data, delivery_count)
                         
         except redis.ResponseError as e:
             # XAUTOCLAIM requires Redis 6.2+, fall back to XPENDING + XCLAIM
@@ -871,54 +1231,78 @@ IMPORTANT: Include ALL information from the text. Do not filter or omit any data
             if not pending:
                 return
             
-            # Filter for stale messages (idle > threshold)
-            stale_ids = [
-                entry["message_id"]
+            # Filter for stale messages (idle > threshold) and track delivery counts
+            stale_entries = [
+                entry
                 for entry in pending
-                if entry.get("time_since_delivered", 0) > self.pending_idle_time_ms
+                if entry.get("time_since_delivered", 0) > settings.PENDING_IDLE_TIME_MS
             ]
             
-            if not stale_ids:
+            if not stale_entries:
                 return
+            
+            stale_ids = [entry["message_id"] for entry in stale_entries]
+            
+            # Build delivery count map from pending entries
+            delivery_counts = {
+                entry["message_id"]: entry.get("times_delivered", 1)
+                for entry in stale_entries
+            }
             
             # Claim the stale messages
             claimed = self.redis_client.xclaim(
                 self.stream_name,
                 self.consumer_group,
                 self.consumer_name,
-                min_idle_time=self.pending_idle_time_ms,
+                min_idle_time=settings.PENDING_IDLE_TIME_MS,
                 message_ids=stale_ids
             )
             
             if claimed:
                 logger.info(
-                    "pending_messages_recovered_legacy",
+                    "pending_messages_claimed_legacy",
                     count=len(claimed),
                     consumer=self.consumer_name
                 )
                 for message_id, message_data in claimed:
-                    self.process_message(message_id, message_data)
+                    # Get delivery count from our map
+                    delivery_count = delivery_counts.get(message_id, 1)
+                    self.process_message(message_id, message_data, delivery_count)
                     
         except Exception as e:
             logger.error("pending_recovery_legacy_failed", error=str(e))
     
     def run(self):
-        """Start consuming messages from Redis Stream."""
+        """Start consuming messages from Redis Stream with periodic maintenance."""
         logger.info(
             "worker_started",
             worker=settings.WORKER_NAME,
-            stream=self.stream_name
+            consumer=self.consumer_name,
+            stream=self.stream_name,
+            timeout_seconds=settings.JOB_TIMEOUT_SECONDS,
+            max_retries=settings.MAX_RETRIES,
+            dlq_stream=settings.DLQ_STREAM_NAME
         )
         
-        # Recover any stale pending messages on startup
-        logger.info("checking_pending_messages_on_startup")
+        # Initial cleanup and recovery on startup
+        logger.info("performing_startup_maintenance")
+        self._cleanup_orphan_consumers()
         self._recover_pending_messages()
+        
+        last_cleanup_time = time.time()
         
         while True:
             try:
+                current_time = time.time()
+                
+                # Periodic orphan consumer cleanup
+                if current_time - last_cleanup_time > settings.ORPHAN_CLEANUP_INTERVAL_SECONDS:
+                    self._cleanup_orphan_consumers()
+                    last_cleanup_time = current_time
+                
                 # Periodically check for stale pending messages
                 self.pending_check_counter += 1
-                if self.pending_check_counter >= self.pending_check_interval:
+                if self.pending_check_counter >= settings.PENDING_CHECK_INTERVAL:
                     self.pending_check_counter = 0
                     self._recover_pending_messages()
                 
@@ -934,13 +1318,14 @@ IMPORTANT: Include ALL information from the text. Do not filter or omit any data
                 if messages:
                     for stream_name, stream_messages in messages:
                         for message_id, message_data in stream_messages:
-                            self.process_message(message_id, message_data)
+                            # New messages have delivery_count of 1
+                            self.process_message(message_id, message_data, delivery_count=1)
                 
                 # Small delay
                 time.sleep(0.1)
                 
             except Exception as e:
-                logger.error("worker_error", error=str(e))
+                logger.error("worker_loop_error", error=str(e))
                 time.sleep(5)
 
 

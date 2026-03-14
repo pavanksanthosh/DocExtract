@@ -115,6 +115,11 @@ async def get_invoice_job(
     
     # Add result if available
     if job.result:
+        # Get extra_fields from raw_json if available
+        extra_fields = None
+        if job.result.raw_json and isinstance(job.result.raw_json, dict):
+            extra_fields = job.result.raw_json.get("extra_fields")
+        
         response_data["result"] = {
             "invoice_number": job.result.invoice_number,
             "date": job.result.date,
@@ -123,6 +128,7 @@ async def get_invoice_job(
             "currency": job.result.currency,
             "confidence": job.result.confidence,
             "validation_errors": job.result.validation_errors,
+            "extra_fields": extra_fields,
             "line_items": [
                 {
                     "description": item.description,

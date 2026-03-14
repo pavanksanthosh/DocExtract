@@ -119,6 +119,34 @@ echo -e "${GREEN}✓ Redis is ready${NC}"
 # Run database migrations
 echo ""
 echo -e "${YELLOW}Running database migrations...${NC}"
+
+# Run shared database migrations (includes ocr_debug_data table)
+$COMPOSE exec -T postgres psql -U docextract -d docextract -c "
+-- Create ocr_debug_data table if not exists
+CREATE TABLE IF NOT EXISTS ocr_debug_data (
+    id SERIAL PRIMARY KEY,
+    job_id INTEGER NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    raw_ocr_result JSON,
+    text_blocks JSON,
+    layout_result JSON,
+    anchor_results JSON,
+    table_results JSON,
+    preprocessing_metadata JSON,
+    image_quality_metrics JSON,
+    structure_quality_score JSON,
+    validation_results JSON,
+    structured_text TEXT,
+    llm_prompt TEXT,
+    llm_raw_response TEXT,
+    llm_parsed_result JSON,
+    llm_merged_result JSON,
+    created_at TIMESTAMP NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_ocr_debug_data_id ON ocr_debug_data(id);
+CREATE INDEX IF NOT EXISTS ix_ocr_debug_data_job_id ON ocr_debug_data(job_id);
+CREATE INDEX IF NOT EXISTS ix_ocr_debug_data_created_at ON ocr_debug_data(created_at);
+" 2>/dev/null && echo -e "${GREEN}✓ Shared database migrations complete${NC}" || echo -e "${YELLOW}⚠ Shared migrations skipped${NC}"
+
 $COMPOSE exec -T auth-service alembic upgrade head 2>/dev/null || echo "Auth migrations skipped (may need setup)"
 $COMPOSE exec -T job-service alembic upgrade head 2>/dev/null || echo "Job migrations skipped (may need setup)"
 $COMPOSE exec -T config-service alembic upgrade head 2>/dev/null || echo "Config migrations skipped (may need setup)"

@@ -87,6 +87,37 @@ async def get_batch_results(
         return JSONResponse(status_code=e.status_code, content=e.detail)
 
 
+@router.get("/invoices/{job_id}/debug")
+async def get_invoice_debug_data(
+    job_id: str,
+    current_user: User = Depends(get_current_user),
+    stage: str = Query(None)
+):
+    """
+    Proxy get invoice debug data to job service.
+    Requires admin role.
+    """
+    request_id = generate_request_id()
+    
+    try:
+        params = {}
+        if stage:
+            params["stage"] = stage
+        
+        status_code, response = await http_client.call_service(
+            method="GET",
+            service_url=settings.JOB_SERVICE_URL,
+            path=f"/v1/invoices/{job_id}/debug",
+            user=current_user,
+            request_id=request_id,
+            params=params if params else None
+        )
+        return JSONResponse(status_code=status_code, content=response)
+    except ServiceError as e:
+        logger.error("get_debug_data_failed", error=str(e), request_id=request_id, user_id=current_user.id, job_id=job_id)
+        return JSONResponse(status_code=e.status_code, content=e.detail)
+
+
 @router.get("/invoices")
 async def list_invoices(
     current_user: User = Depends(get_current_user),

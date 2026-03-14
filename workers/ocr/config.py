@@ -55,6 +55,13 @@ class Settings:
 
     # Preprocessing Toggle - set to false to disable all preprocessing and use only PaddleOCR
     OCR_PREPROCESSING_ENABLED: bool = os.getenv("OCR_PREPROCESSING_ENABLED", "false").lower() == "true"
+    
+    # Individual feature toggles (can be enabled independently of full preprocessing)
+    OCR_TABLE_PARSING_ENABLED: bool = os.getenv("OCR_TABLE_PARSING_ENABLED", "false").lower() == "true"
+    OCR_ANCHOR_EXTRACTION_ENABLED: bool = os.getenv("OCR_ANCHOR_EXTRACTION_ENABLED", "false").lower() == "true"
+    OCR_LAYOUT_ANALYSIS_ENABLED: bool = os.getenv("OCR_LAYOUT_ANALYSIS_ENABLED", "false").lower() == "true"
+    OCR_QUALITY_ASSESSMENT_ENABLED: bool = os.getenv("OCR_QUALITY_ASSESSMENT_ENABLED", "false").lower() == "true"
+    OCR_VALIDATION_ENABLED: bool = os.getenv("OCR_VALIDATION_ENABLED", "false").lower() == "true"
 
     # Worker Info
     WORKER_NAME: str = "ocr-worker"

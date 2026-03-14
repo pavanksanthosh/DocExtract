@@ -50,13 +50,7 @@ class InvoiceValidator:
         """
         errors = []
         
-        # Validate date format
-        if data.get("date"):
-            try:
-                if isinstance(data["date"], str):
-                    datetime.strptime(data["date"], "%Y-%m-%d")
-            except ValueError:
-                errors.append(f"Invalid date format: {data['date']}")
+        # Note: Date format validation removed to accept any date format from OCR
         
         # Validate total is numeric
         if data.get("total"):

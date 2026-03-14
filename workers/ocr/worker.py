@@ -255,9 +255,16 @@ class OCRWorker:
         from models import ImageQualityMetrics, PreprocessingMetadata, LayoutResult
 
         image = self._bytes_to_image(file_content)
+        
+        # Check feature flags - individual features can be enabled independently
         preprocessing_enabled = getattr(settings, 'OCR_PREPROCESSING_ENABLED', False)
+        table_parsing_enabled = preprocessing_enabled or getattr(settings, 'OCR_TABLE_PARSING_ENABLED', False)
+        anchor_extraction_enabled = preprocessing_enabled or getattr(settings, 'OCR_ANCHOR_EXTRACTION_ENABLED', False)
+        layout_analysis_enabled = preprocessing_enabled or getattr(settings, 'OCR_LAYOUT_ANALYSIS_ENABLED', False)
+        quality_assessment_enabled = preprocessing_enabled or getattr(settings, 'OCR_QUALITY_ASSESSMENT_ENABLED', False)
+        validation_enabled = preprocessing_enabled or getattr(settings, 'OCR_VALIDATION_ENABLED', False)
 
-        # Initialize defaults for when preprocessing is disabled
+        # Initialize defaults
         image_quality = None
         preprocessing_metadata = None
         perspective_corrected = False
@@ -282,17 +289,32 @@ class OCRWorker:
             logger.info("layout_analyzed", job_id=job_id, regions=len(layout_result.regions))
         else:
             # Preprocessing disabled - use raw image directly with PaddleOCR only
-            logger.info("preprocessing_disabled", job_id=job_id, message="Using raw image with PaddleOCR only")
-            # Create empty/default metadata objects
-            image_quality = ImageQualityMetrics(
-                blur_score=0.0, skew_angle=0.0, contrast_level=0.0,
-                glare_detected=False, crop_complete=True, perspective_distortion=0.0
-            )
+            logger.info("preprocessing_disabled", job_id=job_id, 
+                       table_parsing=table_parsing_enabled,
+                       anchor_extraction=anchor_extraction_enabled,
+                       layout_analysis=layout_analysis_enabled)
+            
+            # Quality assessment (independent)
+            if quality_assessment_enabled:
+                image_quality = self.quality_assessor.assess(image)
+                logger.info("quality_assessed", job_id=job_id, blur_score=image_quality.blur_score)
+            else:
+                image_quality = ImageQualityMetrics(
+                    blur_score=0.0, skew_angle=0.0, contrast_level=0.0,
+                    glare_detected=False, crop_complete=True, perspective_distortion=0.0
+                )
+            
             preprocessing_metadata = PreprocessingMetadata(
                 grayscale_applied=False, clahe_applied=False,
                 denoising_applied=False, deskew_applied=False, deskew_angle=0.0
             )
-            layout_result = LayoutResult(regions=[], tables=[])
+            
+            # Layout analysis (independent)
+            if layout_analysis_enabled:
+                layout_result = self.layout_analyzer.analyze(image)
+                logger.info("layout_analyzed", job_id=job_id, regions=len(layout_result.regions))
+            else:
+                layout_result = LayoutResult(regions=[], tables=[])
 
         # Run PaddleOCR on the image
         with tempfile.NamedTemporaryFile(delete=False, suffix='.png') as tmp_file:
@@ -311,77 +333,95 @@ class OCRWorker:
         if avg_confidence < settings.OCR_CONFIDENCE_WARN_THRESHOLD:
             logger.warning("low_ocr_confidence", job_id=job_id, confidence=avg_confidence)
 
-        # Skip anchor extraction, table parsing, structure scoring, validation when preprocessing disabled
+        # Initialize results
         anchors = {}
         table_results = []
         structure_score = None
         validation_result = None
 
-        if preprocessing_enabled:
+        # Anchor extraction (independent)
+        if anchor_extraction_enabled:
             anchors = self.anchor_extractor.extract(text_blocks)
             logger.info("anchors_extracted", job_id=job_id, found=list(anchors.keys()))
 
-            # Parse tables - prefer PPStructure cell-based parsing when available
-            ppstructure_tables = layout_result.tables if layout_result else []
-            
-            for region in layout_result.regions:
-                if region.type == "table":
-                    # Find matching PPStructure table with cell data
-                    matching_ppstructure = None
-                    for ppt in ppstructure_tables:
-                        if ppt.cells and self._bboxes_overlap(region.bounding_box, ppt.bounding_box):
-                            matching_ppstructure = ppt
-                            break
-                    
-                    if matching_ppstructure and matching_ppstructure.cells:
-                        # Use PPStructure cell-based parsing for better accuracy
-                        table_result = self.table_parser.parse_with_ppstructure_cells(
-                            matching_ppstructure, text_blocks
-                        )
-                        logger.info(
-                            "table_parsed_with_ppstructure",
-                            job_id=job_id,
-                            rows=table_result.num_rows,
-                            cols=table_result.num_cols
-                        )
-                    else:
-                        # Fall back to clustering-based parsing
-                        table_result = self.table_parser.parse(region.bounding_box, text_blocks)
-                        logger.info(
-                            "table_parsed_with_clustering",
-                            job_id=job_id,
-                            rows=table_result.num_rows,
-                            cols=table_result.num_cols
-                        )
-                    
-                    if table_result.num_rows > 0:
-                        table_results.append(table_result)
+        # Table parsing (independent)
+        if table_parsing_enabled:
+            # Table parsing requires layout analysis for reliable detection
+            if layout_analysis_enabled and layout_result and layout_result.regions:
+                ppstructure_tables = layout_result.tables if layout_result else []
+                
+                for region in layout_result.regions:
+                    if region.type == "table":
+                        # Find matching PPStructure table with cell data
+                        matching_ppstructure = None
+                        for ppt in ppstructure_tables:
+                            if ppt.cells and self._bboxes_overlap(region.bounding_box, ppt.bounding_box):
+                                matching_ppstructure = ppt
+                                break
+                        
+                        if matching_ppstructure and matching_ppstructure.cells:
+                            table_result = self.table_parser.parse_with_ppstructure_cells(
+                                matching_ppstructure, text_blocks
+                            )
+                            logger.info(
+                                "table_parsed_with_ppstructure",
+                                job_id=job_id,
+                                rows=table_result.num_rows,
+                                cols=table_result.num_cols
+                            )
+                        else:
+                            table_result = self.table_parser.parse(region.bounding_box, text_blocks)
+                            logger.info(
+                                "table_parsed_with_clustering",
+                                job_id=job_id,
+                                rows=table_result.num_rows,
+                                cols=table_result.num_cols
+                            )
+                        
+                        if table_result.num_rows > 0:
+                            table_results.append(table_result)
+            else:
+                # Table parsing requires layout analysis - skip if not enabled
+                logger.info(
+                    "table_parsing_skipped",
+                    job_id=job_id,
+                    reason="layout_analysis_disabled"
+                )
 
+        # Structure scoring (requires anchors and tables)
+        if anchor_extraction_enabled or table_parsing_enabled:
             primary_table = table_results[0] if table_results else None
             structure_score = self.structure_scorer.score(anchors, primary_table, layout_result)
             logger.info("structure_scored", job_id=job_id, score=structure_score.overall_score)
-
-            line_items, subtotal, tax, grand_total = self._extract_line_items_from_anchors(anchors, primary_table)
-            validation_result = self.validation_checker.validate(line_items, subtotal, tax, grand_total)
-            logger.info("validation_complete", job_id=job_id, passed=validation_result.passed)
         else:
-            # Create default structure score and validation result when preprocessing disabled
-            from models import StructureQualityScore, ValidationResult
+            from models import StructureQualityScore
             structure_score = StructureQualityScore(
                 overall_score=0.0, anchor_coverage=0.0,
                 table_coherence=0.0, spatial_consistency=0.0,
                 needs_review=False
             )
+
+        # Validation (requires anchors and tables)
+        if validation_enabled and (anchor_extraction_enabled or table_parsing_enabled):
+            primary_table = table_results[0] if table_results else None
+            line_items, subtotal, tax, grand_total = self._extract_line_items_from_anchors(anchors, primary_table)
+            validation_result = self.validation_checker.validate(line_items, subtotal, tax, grand_total)
+            logger.info("validation_complete", job_id=job_id, passed=validation_result.passed)
+        else:
+            from models import ValidationResult
             validation_result = ValidationResult(passed=True, checks=[])
 
         needs_review, review_reasons = should_flag_for_review(
             image_quality, structure_score, validation_result, avg_confidence
-        ) if preprocessing_enabled else (False, [])
+        ) if (preprocessing_enabled or quality_assessment_enabled) else (False, [])
 
-        # Build structured text using table layout (new approach)
-        structured_text = self.structured_text_builder.build(
-            text_blocks, table_results, layout_result, anchors
-        ) if preprocessing_enabled else self._build_text_from_blocks(text_blocks)
+        # Build structured text using table layout if available
+        if table_parsing_enabled and table_results:
+            structured_text = self.structured_text_builder.build(
+                text_blocks, table_results, layout_result, anchors
+            )
+        else:
+            structured_text = self._build_text_from_blocks(text_blocks)
         
         # Keep legacy flattened text for backward compatibility
         legacy_text = self._build_text_from_blocks(text_blocks)

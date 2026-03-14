@@ -116,9 +116,16 @@ export default function OCRDebugPanel({ jobId }: OCRDebugPanelProps) {
   const [error, setError] = useState<string | null>(null)
   const [isExpanded, setIsExpanded] = useState(false)
 
-  // Only show for admin users
+  // Debug logging
+  console.log('OCRDebugPanel - user:', user, 'role:', user?.role)
+
+  // Show debug info if not admin
   if (user?.role !== 'admin') {
-    return null
+    return (
+      <div className="text-sm text-gray-500">
+        Debug panel hidden (user role: {user?.role || 'not loaded'})
+      </div>
+    )
   }
 
   const fetchDebugData = async () => {

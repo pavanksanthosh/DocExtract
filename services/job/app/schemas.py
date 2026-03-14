@@ -25,6 +25,8 @@ class InvoiceResultResponse(BaseModel):
     currency: Optional[str]
     confidence: Optional[Decimal]
     line_items: List[LineItemResponse] = []
+    extra_fields: Optional[dict] = None
+    validation_errors: Optional[List[str]] = None
     
     class Config:
         from_attributes = True
