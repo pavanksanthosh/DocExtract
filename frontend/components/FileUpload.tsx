@@ -25,8 +25,8 @@ export default function FileUpload({ onUploadComplete }: FileUploadProps) {
         const file = acceptedFiles[0]
         setUploadProgress({ [file.name]: 0 })
         
-        const response = await apiClient.uploadInvoice(file)
-        jobIds.push(response.data.job_id)
+        const result = await apiClient.uploadInvoice(file)
+        jobIds.push(result.job_id)
         setUploadProgress({ [file.name]: 100 })
         toast.success(`Uploaded ${file.name}`)
       } else {
@@ -35,8 +35,8 @@ export default function FileUpload({ onUploadComplete }: FileUploadProps) {
         acceptedFiles.forEach(f => progress[f.name] = 0)
         setUploadProgress(progress)
 
-        const response = await apiClient.uploadInvoicesBulk(acceptedFiles)
-        response.data.jobs.forEach((job: { job_id: string }) => jobIds.push(job.job_id))
+        const result = await apiClient.uploadInvoicesBulk(acceptedFiles)
+        result.jobs.forEach((job) => jobIds.push(job.job_id))
         
         acceptedFiles.forEach(f => progress[f.name] = 100)
         setUploadProgress(progress)

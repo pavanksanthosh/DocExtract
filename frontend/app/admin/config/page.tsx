@@ -2,15 +2,10 @@
 
 import { useEffect, useState } from 'react'
 import { apiClient } from '@/lib/api-client'
+import type { LLMKey, SystemConfig } from '@/lib/types'
 import Navbar from '@/components/Navbar'
 import ProtectedRoute from '@/components/ProtectedRoute'
 import toast from 'react-hot-toast'
-
-interface LLMKey {
-  id: number
-  provider: string
-  updated_at: string
-}
 
 const LLM_PROVIDERS = [
   { value: 'openai', label: 'OpenAI', models: ['gpt-4o', 'gpt-4o-mini', 'gpt-4-turbo', 'gpt-3.5-turbo'] },
@@ -19,7 +14,7 @@ const LLM_PROVIDERS = [
 ]
 
 export default function AdminConfigPage() {
-  const [config, setConfig] = useState<Record<string, string | number>>({})
+  const [config, setConfig] = useState<SystemConfig>({})
   const [llmKeys, setLlmKeys] = useState<LLMKey[]>([])
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -27,8 +22,8 @@ export default function AdminConfigPage() {
   const [newKeyValue, setNewKeyValue] = useState('')
 
   // Get current active provider from config
-  const activeProvider = (config.llm_provider as string) || 'local_slm'
-  const activeModel = (config.llm_model as string) || ''
+  const activeProvider = config.llm_provider ?? 'local_slm'
+  const activeModel = config.llm_model ?? ''
 
   useEffect(() => {
     fetchData()
@@ -36,12 +31,12 @@ export default function AdminConfigPage() {
 
   const fetchData = async () => {
     try {
-      const [configRes, keysRes] = await Promise.all([
+      const [configData, keysResult] = await Promise.all([
         apiClient.getConfig(),
         apiClient.listLLMKeys()
       ])
-      setConfig(configRes.data || {})
-      setLlmKeys(keysRes.data || [])
+      setConfig(configData)
+      setLlmKeys(keysResult.keys)
     } catch (error) {
       console.error('Failed to fetch config:', error)
       toast.error('Failed to load configuration')

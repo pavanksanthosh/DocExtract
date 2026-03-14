@@ -252,6 +252,7 @@ services:
     build:
       context: ./frontend
       dockerfile: Dockerfile
+      target: dev
     container_name: docextract-frontend
     env_file:
       - .env
@@ -259,6 +260,10 @@ services:
       - "3000:3000"
     depends_on:
       - api
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
     networks:
       - docextract-network
 

@@ -4,16 +4,8 @@ import { useEffect, useState, type FormEvent } from 'react'
 import Navbar from '@/components/Navbar'
 import ProtectedRoute from '@/components/ProtectedRoute'
 import { apiClient } from '@/lib/api-client'
+import type { PATToken } from '@/lib/types'
 import toast from 'react-hot-toast'
-
-interface PATToken {
-  id: number
-  name: string
-  token?: string
-  expires_at: string
-  created_at: string
-  last_used_at?: string | null
-}
 
 export default function TokensPage() {
   const [tokens, setTokens] = useState<PATToken[]>([])
@@ -30,8 +22,8 @@ export default function TokensPage() {
   const fetchTokens = async () => {
     setLoading(true)
     try {
-      const response = await apiClient.listPATs()
-      setTokens(response.data || [])
+      const result = await apiClient.listPATs()
+      setTokens(result.tokens)
     } catch (error) {
       console.error('Failed to fetch tokens:', error)
       toast.error('Failed to load tokens')

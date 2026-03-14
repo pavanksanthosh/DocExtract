@@ -69,12 +69,18 @@ class Job(Base):
     batch_id = Column(Integer, ForeignKey("batches.id", ondelete="SET NULL"), nullable=True, index=True)
     filename = Column(String(255), nullable=False)
     status = Column(String(50), nullable=False, default="pending", index=True)
-    # Status: pending, processing, ocr_complete, llm_complete, completed, failed
+    # Status: pending, processing, quality_failed, ocr_complete, llm_complete, completed, failed
     s3_key = Column(String(500), nullable=False)
     error_message = Column(Text, nullable=True)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow, onupdate=datetime.utcnow)
     completed_at = Column(DateTime, nullable=True)
+
+    # Quality assessment fields
+    quality_metrics = Column(JSON, nullable=True)  # Dict of metric name -> value
+    quality_issues = Column(JSON, nullable=True)  # List of quality issue dicts
+    quality_passed = Column(Boolean, nullable=True)  # True if quality checks passed
+    short_circuited = Column(Boolean, nullable=True, default=False)  # True if pipeline short-circuited
 
     # Relationships
     user = relationship("User", back_populates="jobs")

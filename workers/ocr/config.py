@@ -28,10 +28,18 @@ class Settings:
     OCR_DET_DB_UNCLIP_RATIO: float = float(os.getenv("OCR_DET_DB_UNCLIP_RATIO", "1.8"))
     OCR_CONFIDENCE_WARN_THRESHOLD: float = float(os.getenv("OCR_CONFIDENCE_WARN_THRESHOLD", "0.85"))
 
-    # Image Quality Thresholds
+    # Image Quality Warning Thresholds
     IMAGE_QUALITY_BLUR_THRESHOLD: float = float(os.getenv("IMAGE_QUALITY_BLUR_THRESHOLD", "100"))
     IMAGE_QUALITY_CONTRAST_MIN: float = float(os.getenv("IMAGE_QUALITY_CONTRAST_MIN", "30"))
     IMAGE_QUALITY_SKEW_MAX: float = float(os.getenv("IMAGE_QUALITY_SKEW_MAX", "5"))
+    IMAGE_QUALITY_GLARE_THRESHOLD: float = float(os.getenv("IMAGE_QUALITY_GLARE_THRESHOLD", "0.05"))
+    IMAGE_QUALITY_PERSPECTIVE_MAX: float = float(os.getenv("IMAGE_QUALITY_PERSPECTIVE_MAX", "10"))
+
+    # Image Quality Catastrophic Thresholds (trigger short-circuit)
+    IMAGE_QUALITY_BLUR_CRITICAL: float = float(os.getenv("IMAGE_QUALITY_BLUR_CRITICAL", "30"))
+    IMAGE_QUALITY_CONTRAST_CRITICAL: float = float(os.getenv("IMAGE_QUALITY_CONTRAST_CRITICAL", "10"))
+    IMAGE_QUALITY_GLARE_CRITICAL: float = float(os.getenv("IMAGE_QUALITY_GLARE_CRITICAL", "0.20"))
+    IMAGE_QUALITY_CROP_CRITICAL: float = float(os.getenv("IMAGE_QUALITY_CROP_CRITICAL", "0.2"))
 
     # Structure Quality
     STRUCTURE_QUALITY_MIN: float = float(os.getenv("STRUCTURE_QUALITY_MIN", "0.6"))
@@ -53,15 +61,17 @@ class Settings:
     OCR_DEBUG_DATA_ENABLED: bool = os.getenv("OCR_DEBUG_DATA_ENABLED", "true").lower() == "true"
     OCR_DEBUG_DATA_RETENTION_DAYS: int = int(os.getenv("OCR_DEBUG_DATA_RETENTION_DAYS", "30"))
 
-    # Preprocessing Toggle - set to false to disable all preprocessing and use only PaddleOCR
-    OCR_PREPROCESSING_ENABLED: bool = os.getenv("OCR_PREPROCESSING_ENABLED", "false").lower() == "true"
-    
-    # Individual feature toggles (can be enabled independently of full preprocessing)
-    OCR_TABLE_PARSING_ENABLED: bool = os.getenv("OCR_TABLE_PARSING_ENABLED", "false").lower() == "true"
-    OCR_ANCHOR_EXTRACTION_ENABLED: bool = os.getenv("OCR_ANCHOR_EXTRACTION_ENABLED", "false").lower() == "true"
-    OCR_LAYOUT_ANALYSIS_ENABLED: bool = os.getenv("OCR_LAYOUT_ANALYSIS_ENABLED", "false").lower() == "true"
-    OCR_QUALITY_ASSESSMENT_ENABLED: bool = os.getenv("OCR_QUALITY_ASSESSMENT_ENABLED", "false").lower() == "true"
-    OCR_VALIDATION_ENABLED: bool = os.getenv("OCR_VALIDATION_ENABLED", "false").lower() == "true"
+    # Pipeline Toggle - enables the new modular pipeline architecture
+    OCR_PIPELINE_ENABLED: bool = os.getenv("OCR_PIPELINE_ENABLED", "true").lower() == "true"
+
+    # Individual step toggles - each pipeline step can be enabled/disabled independently
+    OCR_QUALITY_ASSESSMENT_ENABLED: bool = os.getenv("OCR_QUALITY_ASSESSMENT_ENABLED", "true").lower() == "true"
+    OCR_IMAGE_PREPROCESSING_ENABLED: bool = os.getenv("OCR_IMAGE_PREPROCESSING_ENABLED", "true").lower() == "true"
+    OCR_LAYOUT_ANALYSIS_ENABLED: bool = os.getenv("OCR_LAYOUT_ANALYSIS_ENABLED", "true").lower() == "true"
+    OCR_PPSTRUCTURE_ENABLED: bool = os.getenv("OCR_PPSTRUCTURE_ENABLED", "false").lower() == "true"
+    OCR_TABLE_PARSING_ENABLED: bool = os.getenv("OCR_TABLE_PARSING_ENABLED", "true").lower() == "true"
+    OCR_ANCHOR_EXTRACTION_ENABLED: bool = os.getenv("OCR_ANCHOR_EXTRACTION_ENABLED", "true").lower() == "true"
+    OCR_VALIDATION_ENABLED: bool = os.getenv("OCR_VALIDATION_ENABLED", "true").lower() == "true"
 
     # Worker Info
     WORKER_NAME: str = "ocr-worker"

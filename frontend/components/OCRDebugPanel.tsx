@@ -1,31 +1,10 @@
 'use client'
 
 import { useState } from 'react'
+import { AxiosError } from 'axios'
 import { useAuth } from '@/lib/auth-context'
 import { apiClient } from '@/lib/api-client'
-
-interface DebugStages {
-  raw_ocr_result: any
-  text_blocks: any
-  layout_result: any
-  anchor_results: any
-  table_results: any
-  preprocessing_metadata: any
-  image_quality_metrics: any
-  structure_quality_score: any
-  validation_results: any
-  structured_text: string | null
-  llm_prompt: string | null
-  llm_raw_response: string | null
-  llm_parsed_result: any
-  llm_merged_result: any
-}
-
-interface DebugData {
-  job_id: string
-  created_at: string | null
-  stages: DebugStages
-}
+import type { DebugData } from '@/lib/types'
 
 interface OCRDebugPanelProps {
   jobId: string
@@ -114,10 +93,8 @@ export default function OCRDebugPanel({ jobId }: OCRDebugPanelProps) {
   const [debugData, setDebugData] = useState<DebugData | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [isNotAvailable, setIsNotAvailable] = useState(false)
   const [isExpanded, setIsExpanded] = useState(false)
-
-  // Debug logging
-  console.log('OCRDebugPanel - user:', user, 'role:', user?.role)
 
   // Show debug info if not admin
   if (user?.role !== 'admin') {
@@ -131,11 +108,18 @@ export default function OCRDebugPanel({ jobId }: OCRDebugPanelProps) {
   const fetchDebugData = async () => {
     setLoading(true)
     setError(null)
+    setIsNotAvailable(false)
     
     try {
-      const response = await apiClient.getJobDebugData(jobId)
-      setDebugData(response.data)
+      const data = await apiClient.getJobDebugData(jobId)
+      setDebugData(data)
     } catch (err: unknown) {
+      if (err instanceof AxiosError && err.response?.status === 404) {
+        setIsNotAvailable(true)
+        setDebugData(null)
+        return
+      }
+
       const errorMessage = err instanceof Error ? err.message : 'Unknown error'
       setError(errorMessage)
     } finally {
@@ -246,6 +230,12 @@ export default function OCRDebugPanel({ jobId }: OCRDebugPanelProps) {
           {error && (
             <div className="bg-red-50 text-red-700 p-4 rounded">
               {error}
+            </div>
+          )}
+
+          {isNotAvailable && (
+            <div className="bg-gray-50 text-gray-600 p-4 rounded border border-gray-200">
+              No debug data is available for this job yet.
             </div>
           )}
           

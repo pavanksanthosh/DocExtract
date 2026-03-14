@@ -1,6 +1,6 @@
 """Main FastAPI application for job service."""
 import structlog
-from fastapi import FastAPI, Request, Depends, HTTPException, status, Query
+from fastapi import FastAPI, Request, Depends, HTTPException, status, Query, UploadFile, File
 from sqlalchemy.orm import Session
 from typing import Optional
 
@@ -8,6 +8,8 @@ from app.config import settings
 from app.middleware.internal_auth import verify_internal_token
 from app.repositories import JobRepository, BatchRepository
 from app.schemas import JobResponse, BatchResponse, JobListResponse, InvoiceResultResponse, LineItemResponse
+from app.utils.s3_client import s3_client
+from app.utils.redis_client import redis_client
 from shared.database.connection import get_db
 from shared.database.models import OCRDebugData, Job
 
@@ -72,6 +74,65 @@ async def shutdown_event():
     )
 
 
+def _get_quality_data(db: Session, job: Job) -> dict | None:
+    """
+    Get quality data for a job from job columns or debug data.
+
+    Args:
+        db: Database session
+        job: Job model instance
+
+    Returns:
+        Quality data dict or None if not available
+    """
+    # First try to get quality data from job columns (new schema)
+    if job.quality_metrics is not None:
+        quality_data = {
+            "passed": job.quality_passed if job.quality_passed is not None else True,
+            "metrics": job.quality_metrics or {},
+            "issues": job.quality_issues or [],
+            "short_circuited": job.short_circuited or False,
+        }
+        if job.status == "quality_failed" and job.error_message:
+            quality_data["short_circuit_reason"] = job.error_message
+        return quality_data
+
+    # Fall back to debug data (legacy)
+    debug_data = db.query(OCRDebugData).filter(OCRDebugData.job_id == job.id).first()
+
+    if not debug_data:
+        return None
+
+    # Check if we have quality metrics
+    metrics = debug_data.image_quality_metrics
+    if not metrics:
+        return None
+
+    # Build quality response from debug data
+    quality_data = {
+        "passed": job.status != "quality_failed",
+        "metrics": {},
+        "issues": [],
+        "short_circuited": job.status == "quality_failed",
+    }
+
+    # Extract metrics
+    if isinstance(metrics, dict):
+        quality_data["metrics"] = {
+            "blur": metrics.get("blur_score", 0),
+            "contrast": metrics.get("contrast_level", 0),
+            "skew": metrics.get("skew_angle", 0),
+            "glare": 1.0 if metrics.get("glare_detected", False) else 0.0,
+            "perspective": metrics.get("perspective_distortion", 0),
+        }
+
+    # Add short-circuit reason if quality failed
+    if job.status == "quality_failed" and job.error_message:
+        quality_data["short_circuit_reason"] = job.error_message
+
+    return quality_data
+
+
 @app.get("/v1/invoices/{job_id}")
 async def get_invoice_job(
     request: Request,
@@ -85,24 +146,24 @@ async def get_invoice_job(
     # Verify internal token and get user context
     await verify_internal_token(request)
     user_id = request.state.user_id
-    
+
     if not user_id:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail={"error": {"code": "MISSING_USER_CONTEXT", "message": "User context not found"}}
         )
-    
+
     user_id = int(user_id)
-    
+
     # Get job
     job = JobRepository.get_job_by_id(db, job_id, user_id)
-    
+
     if not job:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail={"error": {"code": "JOB_NOT_FOUND", "message": "Job not found"}}
         )
-    
+
     # Build response
     response_data = {
         "job_id": job.job_id,
@@ -112,14 +173,14 @@ async def get_invoice_job(
         "created_at": job.created_at,
         "completed_at": job.completed_at
     }
-    
+
     # Add result if available
     if job.result:
         # Get extra_fields from raw_json if available
         extra_fields = None
         if job.result.raw_json and isinstance(job.result.raw_json, dict):
             extra_fields = job.result.raw_json.get("extra_fields")
-        
+
         response_data["result"] = {
             "invoice_number": job.result.invoice_number,
             "date": job.result.date,
@@ -139,7 +200,12 @@ async def get_invoice_job(
                 for item in job.result.line_items
             ]
         }
-    
+
+    # Add quality data if available (from debug data or job columns)
+    quality_data = _get_quality_data(db, job)
+    if quality_data:
+        response_data["quality"] = quality_data
+
     return {"data": response_data}
 
 
@@ -295,10 +361,12 @@ async def list_invoices(
         jobs_data.append(job_data)
     
     return {
-        "data": jobs_data,
-        "total": total,
-        "page": page,
-        "limit": limit
+        "data": {
+            "jobs": jobs_data,
+            "total": total,
+            "page": page,
+            "limit": limit
+        }
     }
 
 
@@ -391,3 +459,130 @@ async def get_job_debug_data(
             "stages": stages
         }
     }
+
+
+@app.post("/v1/jobs/{job_id}/reprocess")
+async def reprocess_job(
+    request: Request,
+    job_id: str,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    """
+    Reprocess a job with a new image file.
+
+    Deletes the old file from storage, uploads the new file,
+    resets job status to pending, and requeues for processing.
+
+    Requires authentication via internal token.
+    """
+    # Verify internal token and get user context
+    await verify_internal_token(request)
+    user_id = request.state.user_id
+    request_id = getattr(request.state, "request_id", None)
+
+    if not user_id:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail={
+                "error": {
+                    "code": "MISSING_USER_CONTEXT",
+                    "message": "User context not found",
+                }
+            },
+        )
+
+    user_id = int(user_id)
+
+    # Get job
+    job = JobRepository.get_job_by_id(db, job_id, user_id)
+
+    if not job:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"error": {"code": "JOB_NOT_FOUND", "message": "Job not found"}},
+        )
+
+    # Read new file content
+    file_content = await file.read()
+
+    # Store old S3 key for deletion
+    old_s3_key = job.s3_key
+
+    # Generate new S3 key
+    new_s3_key = f"{user_id}/{job_id}/{file.filename}"
+
+    try:
+        # Delete old file from S3
+        try:
+            s3_client.delete_file(old_s3_key)
+        except Exception as e:
+            logger.warning(
+                "old_file_deletion_failed",
+                job_id=job_id,
+                s3_key=old_s3_key,
+                error=str(e),
+            )
+
+        # Upload new file to S3
+        s3_client.upload_file(file_content, new_s3_key, file.content_type)
+
+        # Update job record
+        job.s3_key = new_s3_key
+        job.filename = file.filename
+        job.status = "pending"
+        job.error_message = None
+        job.completed_at = None
+
+        # Clear any existing results
+        if job.result:
+            db.delete(job.result)
+
+        # Clear debug data
+        debug_data = (
+            db.query(OCRDebugData).filter(OCRDebugData.job_id == job.id).first()
+        )
+        if debug_data:
+            db.delete(debug_data)
+
+        db.commit()
+
+        # Push to Redis queue for reprocessing
+        redis_client.push_job_to_queue(
+            {
+                "job_id": job_id,
+                "user_id": str(user_id),
+                "s3_key": new_s3_key,
+                "filename": file.filename,
+            }
+        )
+
+        logger.info(
+            "job_reprocessed",
+            job_id=job_id,
+            user_id=user_id,
+            old_s3_key=old_s3_key,
+            new_s3_key=new_s3_key,
+            request_id=request_id,
+        )
+
+        return {
+            "data": {
+                "job_id": job_id,
+                "status": "pending",
+                "message": "Job requeued with new image",
+            }
+        }
+
+    except Exception as e:
+        logger.error(
+            "reprocess_failed",
+            job_id=job_id,
+            user_id=user_id,
+            error=str(e),
+            request_id=request_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={"error": {"code": "REPROCESS_FAILED", "message": str(e)}},
+        )

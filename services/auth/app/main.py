@@ -74,12 +74,15 @@ async def signup(request: SignupRequest, db: Session = Depends(get_db)):
     # Hash password
     password_hash = hash_password(request.password)
     
+    # First user gets admin role
+    role = "admin" if UserRepository.get_user_count(db) == 0 else "user"
+    
     # Create user
-    user = UserRepository.create_user(db, request.email, password_hash)
+    user = UserRepository.create_user(db, request.email, password_hash, role=role)
     
-    logger.info("user_created", user_id=user.id, email=user.email)
+    logger.info("user_created", user_id=user.id, email=user.email, role=user.role)
     
-    return {"data": {"user_id": user.id, "email": user.email}}
+    return {"data": {"user_id": user.id, "email": user.email, "role": user.role}}
 
 
 @app.post("/v1/auth/login", response_model=TokenResponse)

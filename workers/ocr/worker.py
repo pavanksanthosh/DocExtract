@@ -25,6 +25,17 @@ from structured_text_builder import StructuredTextBuilder
 from models import EnhancedOCRResult, should_flag_for_review
 from debug_data_service import DebugDataService
 
+# Pipeline imports
+from pipeline import (
+    Pipeline,
+    PipelineContext,
+    PipelineConfig,
+    QualityStage,
+    PreprocessingStage,
+    OCRStage,
+    PostProcessingStage,
+)
+
 structlog.configure(
     processors=[
         structlog.stdlib.filter_by_level,
@@ -78,7 +89,9 @@ class OCRWorker:
         self.quality_assessor = ImageQualityAssessor()
         self.perspective_corrector = PerspectiveCorrector()
         self.preprocessor = ImagePreprocessor()
-        self.layout_analyzer = LayoutAnalyzer()
+        self.layout_analyzer = LayoutAnalyzer(
+            ppstructure_enabled=getattr(settings, 'OCR_PPSTRUCTURE_ENABLED', False)
+        )
         self.anchor_extractor = AnchorExtractor()
         self.table_parser = TableParser(
             min_row_threshold=settings.TABLE_ROW_THRESHOLD_MIN,
@@ -97,6 +110,11 @@ class OCRWorker:
         self.consumer_name = f"ocr-worker-{int(time.time())}"
         self._ensure_consumer_group()
 
+        # Initialize pipeline if enabled
+        self.pipeline_enabled = getattr(settings, 'OCR_PIPELINE_ENABLED', True)
+        if self.pipeline_enabled:
+            self._init_pipeline()
+
     def _ensure_consumer_group(self):
         """Create consumer group if it doesn't exist."""
         try:
@@ -107,6 +125,50 @@ class OCRWorker:
         except redis.ResponseError as e:
             if "BUSYGROUP" not in str(e):
                 logger.error("consumer_group_creation_failed", error=str(e))
+
+    def _init_pipeline(self):
+        """Initialize the modular OCR pipeline."""
+        # Build pipeline configuration from settings
+        self.pipeline_config = {
+            "pipeline_enabled": True,
+            "quality_assessment_enabled": getattr(settings, 'OCR_QUALITY_ASSESSMENT_ENABLED', True),
+            "preprocessing_enabled": getattr(settings, 'OCR_IMAGE_PREPROCESSING_ENABLED', True),
+            "postprocessing_enabled": True,
+            "layout_analysis_enabled": getattr(settings, 'OCR_LAYOUT_ANALYSIS_ENABLED', True),
+            "anchor_extraction_enabled": getattr(settings, 'OCR_ANCHOR_EXTRACTION_ENABLED', True),
+            "table_parsing_enabled": getattr(settings, 'OCR_TABLE_PARSING_ENABLED', True),
+            # Quality thresholds
+            "blur_threshold": settings.IMAGE_QUALITY_BLUR_THRESHOLD,
+            "blur_critical": settings.IMAGE_QUALITY_BLUR_CRITICAL,
+            "contrast_min": settings.IMAGE_QUALITY_CONTRAST_MIN,
+            "contrast_critical": settings.IMAGE_QUALITY_CONTRAST_CRITICAL,
+            "glare_threshold": settings.IMAGE_QUALITY_GLARE_THRESHOLD,
+            "glare_critical": settings.IMAGE_QUALITY_GLARE_CRITICAL,
+            "crop_critical": settings.IMAGE_QUALITY_CROP_CRITICAL,
+            "skew_max": settings.IMAGE_QUALITY_SKEW_MAX,
+            "perspective_max": settings.IMAGE_QUALITY_PERSPECTIVE_MAX,
+            # Preprocessing options
+            "clahe_clip_limit": 2.0,
+            "clahe_tile_size": 8,
+            "denoising_enabled": False,
+        }
+
+        # Create pipeline stages
+        stages = [
+            QualityStage(self.pipeline_config),
+            PreprocessingStage(self.pipeline_config),
+            OCRStage(self.ocr, self.pipeline_config),
+            PostProcessingStage(
+                self.layout_analyzer,
+                self.anchor_extractor,
+                self.table_parser,
+                self.structured_text_builder,
+                self.pipeline_config,
+            ),
+        ]
+
+        self.pipeline = Pipeline(stages, self.pipeline_config)
+        logger.info("pipeline_initialized", stages=[s.name for s in stages])
 
     def download_file(self, s3_key: str) -> bytes:
         """Download file from S3."""
@@ -248,6 +310,189 @@ class OCRWorker:
 
         return line_items, subtotal, tax, grand_total
 
+    def perform_pipeline_ocr(self, file_content: bytes, job_id: str) -> Tuple[EnhancedOCRResult, bool]:
+        """
+        Perform OCR using the modular pipeline.
+
+        Returns:
+            Tuple of (EnhancedOCRResult, short_circuited)
+        """
+        from models import ImageQualityMetrics, PreprocessingMetadata, LayoutResult, StructureQualityScore, ValidationResult
+
+        image = self._bytes_to_image(file_content)
+
+        # Create pipeline context
+        context = PipelineContext(
+            job_id=job_id,
+            image=image,
+            image_bytes=file_content,
+        )
+
+        # Execute pipeline
+        context = self.pipeline.execute(context)
+
+        # Check for short-circuit (quality failure)
+        if context.short_circuited:
+            logger.warning(
+                "pipeline_short_circuited",
+                job_id=job_id,
+                reason=context.short_circuit_reason,
+            )
+            # Build minimal result for quality failure
+            image_quality = ImageQualityMetrics(
+                blur_score=context.quality_metrics.get("blur", 0.0),
+                skew_angle=context.quality_metrics.get("skew", 0.0),
+                contrast_level=context.quality_metrics.get("contrast", 0.0),
+                glare_detected=context.quality_metrics.get("glare", 0.0) > 0.05,
+                crop_complete=context.quality_metrics.get("crop", 1.0) >= 0.5,
+                perspective_distortion=context.quality_metrics.get("perspective", 0.0),
+                needs_review=True,
+            )
+
+            result = EnhancedOCRResult(
+                job_id=job_id,
+                text="",
+                confidence=0.0,
+                structured_text="",
+                text_blocks=[],
+                tables=[],
+                preprocessing=PreprocessingMetadata(
+                    grayscale_applied=False,
+                    clahe_applied=False,
+                    denoising_applied=False,
+                    deskew_applied=False,
+                    deskew_angle=0.0,
+                ),
+                image_quality=image_quality,
+                structure_quality_score=StructureQualityScore(
+                    overall_score=0.0,
+                    anchor_coverage=0.0,
+                    table_coherence=0.0,
+                    spatial_consistency=0.0,
+                    needs_review=True,
+                ),
+                validation_results=ValidationResult(passed=False, checks=[]),
+                anchors={},
+                layout=LayoutResult(regions=[], tables=[]),
+                perspective_corrected=False,
+                needs_review=True,
+                review_reasons=[context.short_circuit_reason],
+                quality_metrics=context.quality_metrics,
+                quality_issues=context.quality_issues,
+                quality_passed=False,
+            )
+            return result, True
+
+        # Build full result from pipeline context
+        # Convert text blocks back to TextBlock objects
+        text_blocks = []
+        for tb in context.text_blocks:
+            if isinstance(tb, dict):
+                text_blocks.append(TextBlock(
+                    text=tb["text"],
+                    confidence=tb["confidence"],
+                    bounding_box=tb["bounding_box"],
+                    page_number=tb.get("page_number", 1),
+                    region_type=tb.get("region_type"),
+                ))
+            else:
+                text_blocks.append(tb)
+
+        # Build image quality metrics
+        metrics = context.quality_metrics or {}
+        image_quality = ImageQualityMetrics(
+            blur_score=metrics.get("blur", 0.0),
+            skew_angle=metrics.get("skew", 0.0),
+            contrast_level=metrics.get("contrast", 0.0),
+            glare_detected=metrics.get("glare", 0.0) > 0.05,
+            crop_complete=metrics.get("crop", 1.0) >= 0.5,
+            perspective_distortion=metrics.get("perspective", 0.0),
+            needs_review=not context.quality_passed,
+        )
+
+        # Build preprocessing metadata
+        applied = context.preprocessing_applied or []
+        preprocessing_metadata = PreprocessingMetadata(
+            grayscale_applied="grayscale" in applied,
+            clahe_applied="clahe" in applied,
+            denoising_applied="denoise" in applied,
+            deskew_applied="deskew" in applied,
+            deskew_angle=metrics.get("skew", 0.0) if "deskew" in applied else 0.0,
+        )
+
+        # Structure scoring
+        primary_table = context.table_results[0] if context.table_results else None
+        structure_score = self.structure_scorer.score(
+            context.anchors, primary_table, context.layout_result
+        )
+
+        # Validation
+        validation_result = ValidationResult(passed=True, checks=[])
+        if context.anchors or context.table_results:
+            line_items, subtotal, tax, grand_total = self._extract_line_items_from_anchors(
+                context.anchors, primary_table
+            )
+            validation_result = self.validation_checker.validate(
+                line_items, subtotal, tax, grand_total
+            )
+
+        # Determine if review is needed
+        needs_review, review_reasons = should_flag_for_review(
+            image_quality, structure_score, validation_result, context.confidence
+        )
+
+        # Add quality issues to review reasons
+        for issue in context.quality_issues:
+            if issue["severity"] == "warning":
+                review_reasons.append(issue["message"])
+
+        result = EnhancedOCRResult(
+            job_id=job_id,
+            text=self._build_text_from_blocks(text_blocks),
+            confidence=context.confidence,
+            structured_text=context.structured_text,
+            text_blocks=text_blocks,
+            tables=context.table_results,
+            preprocessing=preprocessing_metadata,
+            image_quality=image_quality,
+            structure_quality_score=structure_score,
+            validation_results=validation_result,
+            anchors=context.anchors,
+            layout=context.layout_result,
+            perspective_corrected="perspective_correction" in applied,
+            needs_review=needs_review or not context.quality_passed,
+            review_reasons=review_reasons,
+            quality_metrics=context.quality_metrics,
+            quality_issues=context.quality_issues,
+            quality_passed=context.quality_passed,
+        )
+
+        # Store debug data if enabled
+        if self.debug_enabled:
+            try:
+                db = SessionLocal()
+                try:
+                    self.debug_data_service.store_ocr_debug_data(
+                        db=db,
+                        job_id=job_id,
+                        raw_ocr_result=context.ocr_result,
+                        text_blocks=text_blocks,
+                        layout_result=context.layout_result,
+                        anchor_results=context.anchors,
+                        table_results=context.table_results,
+                        preprocessing_metadata=preprocessing_metadata,
+                        image_quality_metrics=image_quality,
+                        structure_quality_score=structure_score,
+                        validation_results=validation_result,
+                        structured_text=context.structured_text,
+                    )
+                finally:
+                    db.close()
+            except Exception as e:
+                logger.error("debug_data_storage_failed", job_id=job_id, error=str(e))
+
+        return result, False
+
     def perform_enhanced_ocr(self, file_content: bytes, job_id: str) -> EnhancedOCRResult:
         """Perform enhanced OCR with all preprocessing and analysis."""
         import tempfile
@@ -256,13 +501,13 @@ class OCRWorker:
 
         image = self._bytes_to_image(file_content)
         
-        # Check feature flags - individual features can be enabled independently
-        preprocessing_enabled = getattr(settings, 'OCR_PREPROCESSING_ENABLED', False)
-        table_parsing_enabled = preprocessing_enabled or getattr(settings, 'OCR_TABLE_PARSING_ENABLED', False)
-        anchor_extraction_enabled = preprocessing_enabled or getattr(settings, 'OCR_ANCHOR_EXTRACTION_ENABLED', False)
-        layout_analysis_enabled = preprocessing_enabled or getattr(settings, 'OCR_LAYOUT_ANALYSIS_ENABLED', False)
-        quality_assessment_enabled = preprocessing_enabled or getattr(settings, 'OCR_QUALITY_ASSESSMENT_ENABLED', False)
-        validation_enabled = preprocessing_enabled or getattr(settings, 'OCR_VALIDATION_ENABLED', False)
+        # Each step has its own independent toggle
+        quality_assessment_enabled = getattr(settings, 'OCR_QUALITY_ASSESSMENT_ENABLED', True)
+        image_preprocessing_enabled = getattr(settings, 'OCR_IMAGE_PREPROCESSING_ENABLED', True)
+        layout_analysis_enabled = getattr(settings, 'OCR_LAYOUT_ANALYSIS_ENABLED', True)
+        table_parsing_enabled = getattr(settings, 'OCR_TABLE_PARSING_ENABLED', True)
+        anchor_extraction_enabled = getattr(settings, 'OCR_ANCHOR_EXTRACTION_ENABLED', True)
+        validation_enabled = getattr(settings, 'OCR_VALIDATION_ENABLED', True)
 
         # Initialize defaults
         image_quality = None
@@ -271,50 +516,38 @@ class OCRWorker:
         layout_result = None
         ocr_image = image
 
-        if preprocessing_enabled:
-            # Full preprocessing pipeline
+        # Quality assessment
+        if quality_assessment_enabled:
             image_quality = self.quality_assessor.assess(image)
             logger.info("quality_assessed", job_id=job_id, blur_score=image_quality.blur_score)
+        else:
+            image_quality = ImageQualityMetrics(
+                blur_score=0.0, skew_angle=0.0, contrast_level=0.0,
+                glare_detected=False, crop_complete=True, perspective_distortion=0.0
+            )
 
+        # Image preprocessing (perspective correction, deskew, contrast enhancement)
+        if image_preprocessing_enabled:
             corrected_image, perspective_corrected = self.perspective_corrector.correct(image)
             if perspective_corrected:
                 logger.info("perspective_corrected", job_id=job_id)
 
             preprocessed_image, preprocessing_metadata = self.preprocessor.preprocess(corrected_image)
             logger.info("preprocessing_complete", job_id=job_id, deskew_applied=preprocessing_metadata.deskew_applied)
-
             ocr_image = preprocessed_image
-
-            layout_result = self.layout_analyzer.analyze(corrected_image)
-            logger.info("layout_analyzed", job_id=job_id, regions=len(layout_result.regions))
         else:
-            # Preprocessing disabled - use raw image directly with PaddleOCR only
-            logger.info("preprocessing_disabled", job_id=job_id, 
-                       table_parsing=table_parsing_enabled,
-                       anchor_extraction=anchor_extraction_enabled,
-                       layout_analysis=layout_analysis_enabled)
-            
-            # Quality assessment (independent)
-            if quality_assessment_enabled:
-                image_quality = self.quality_assessor.assess(image)
-                logger.info("quality_assessed", job_id=job_id, blur_score=image_quality.blur_score)
-            else:
-                image_quality = ImageQualityMetrics(
-                    blur_score=0.0, skew_angle=0.0, contrast_level=0.0,
-                    glare_detected=False, crop_complete=True, perspective_distortion=0.0
-                )
-            
             preprocessing_metadata = PreprocessingMetadata(
                 grayscale_applied=False, clahe_applied=False,
                 denoising_applied=False, deskew_applied=False, deskew_angle=0.0
             )
-            
-            # Layout analysis (independent)
-            if layout_analysis_enabled:
-                layout_result = self.layout_analyzer.analyze(image)
-                logger.info("layout_analyzed", job_id=job_id, regions=len(layout_result.regions))
-            else:
-                layout_result = LayoutResult(regions=[], tables=[])
+
+        # Layout analysis
+        if layout_analysis_enabled:
+            analysis_source = ocr_image if not image_preprocessing_enabled else image
+            layout_result = self.layout_analyzer.analyze(analysis_source if len(analysis_source.shape) == 3 else image)
+            logger.info("layout_analyzed", job_id=job_id, regions=len(layout_result.regions))
+        else:
+            layout_result = LayoutResult(regions=[], tables=[])
 
         # Run PaddleOCR on the image
         with tempfile.NamedTemporaryFile(delete=False, suffix='.png') as tmp_file:
@@ -413,7 +646,7 @@ class OCRWorker:
 
         needs_review, review_reasons = should_flag_for_review(
             image_quality, structure_score, validation_result, avg_confidence
-        ) if (preprocessing_enabled or quality_assessment_enabled) else (False, [])
+        ) if quality_assessment_enabled else (False, [])
 
         # Build structured text using table layout if available
         if table_parsing_enabled and table_results:
@@ -461,7 +694,16 @@ class OCRWorker:
         )
 
 
-    def update_job_status(self, job_id: str, status: str, error_message: str = None):
+    def update_job_status(
+        self,
+        job_id: str,
+        status: str,
+        error_message: str = None,
+        quality_metrics: Dict = None,
+        quality_issues: List = None,
+        quality_passed: bool = None,
+        short_circuited: bool = None,
+    ):
         """Update job status in database."""
         db = SessionLocal()
         try:
@@ -470,6 +712,15 @@ class OCRWorker:
                 job.status = status
                 if error_message:
                     job.error_message = error_message
+                # Store quality data in job columns
+                if quality_metrics is not None:
+                    job.quality_metrics = quality_metrics
+                if quality_issues is not None:
+                    job.quality_issues = quality_issues
+                if quality_passed is not None:
+                    job.quality_passed = quality_passed
+                if short_circuited is not None:
+                    job.short_circuited = short_circuited
                 db.commit()
                 logger.info("job_status_updated", job_id=job_id, status=status)
         finally:
@@ -493,10 +744,50 @@ class OCRWorker:
                 logger.info("processing_job", job_id=job_id, s3_key=s3_key, attempt=attempt + 1)
                 self.update_job_status(job_id, "processing")
                 file_content = self.download_file(s3_key)
-                result = self.perform_enhanced_ocr(file_content, job_id)
+
+                # Use pipeline if enabled, otherwise fall back to legacy method
+                if self.pipeline_enabled:
+                    result, short_circuited = self.perform_pipeline_ocr(file_content, job_id)
+
+                    if short_circuited:
+                        # Quality failure - update status with quality data
+                        self.update_job_status(
+                            job_id,
+                            "quality_failed",
+                            error_message=result.review_reasons[0] if result.review_reasons else "Quality check failed",
+                            quality_metrics=result.quality_metrics,
+                            quality_issues=result.quality_issues,
+                            quality_passed=False,
+                            short_circuited=True,
+                        )
+                        # Push quality report to results stream
+                        redis_data = result.to_redis_dict()
+                        redis_data["short_circuited"] = "true"
+                        redis_data["quality_passed"] = "false"
+                        self.redis_client.xadd("invoice:ocr_results", redis_data)
+                        self.redis_client.xack(self.stream_name, self.consumer_group, message_id)
+                        logger.info(
+                            "job_quality_failed",
+                            job_id=job_id,
+                            reason=result.review_reasons[0] if result.review_reasons else "Unknown"
+                        )
+                        return
+
+                    # Success - update with quality data
+                    self.update_job_status(
+                        job_id,
+                        "ocr_complete",
+                        quality_metrics=result.quality_metrics,
+                        quality_issues=result.quality_issues,
+                        quality_passed=result.quality_passed,
+                        short_circuited=False,
+                    )
+                else:
+                    result = self.perform_enhanced_ocr(file_content, job_id)
+                    self.update_job_status(job_id, "ocr_complete")
+
                 redis_data = result.to_redis_dict()
                 self.redis_client.xadd("invoice:ocr_results", redis_data)
-                self.update_job_status(job_id, "ocr_complete")
                 self.redis_client.xack(self.stream_name, self.consumer_group, message_id)
                 logger.info("job_processed_successfully", job_id=job_id, confidence=result.confidence, needs_review=result.needs_review)
                 return

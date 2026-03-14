@@ -1,40 +1,14 @@
 'use client'
 
-import React, { useEffect, useState } from 'react'
+import React, { useEffect, useState, useRef } from 'react'
 import { useParams } from 'next/navigation'
 import { apiClient } from '@/lib/api-client'
+import type { JobDetail } from '@/lib/types'
 import Navbar from '@/components/Navbar'
 import ProtectedRoute from '@/components/ProtectedRoute'
 import OCRDebugPanel from '@/components/OCRDebugPanel'
+import QualityWarningBanner from '@/components/QualityWarningBanner'
 import Link from 'next/link'
-
-interface LineItem {
-  description: string
-  quantity: number
-  unit_price: number
-  total: number
-}
-
-interface InvoiceResult {
-  invoice_number: string
-  date: string
-  vendor: string
-  total: number
-  currency: string
-  confidence: number
-  line_items: LineItem[]
-  validation_errors?: string[]
-}
-
-interface JobData {
-  job_id: string
-  filename: string
-  status: string
-  error_message?: string
-  created_at: string
-  completed_at?: string
-  result?: InvoiceResult
-}
 
 const formatProcessingTime = (createdAt: string, completedAt?: string): string => {
   if (!completedAt) return '-'
@@ -52,9 +26,11 @@ const formatProcessingTime = (createdAt: string, completedAt?: string): string =
 export default function InvoiceViewerPage() {
   const params = useParams()
   const jobId = params.jobId as string
-  const [job, setJob] = useState<JobData | null>(null)
+  const [job, setJob] = useState<JobDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [polling, setPolling] = useState(false)
+  const [reuploadMode, setReuploadMode] = useState(false)
+  const fileInputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     fetchJob()
@@ -73,12 +49,35 @@ export default function InvoiceViewerPage() {
 
   const fetchJob = async () => {
     try {
-      const response = await apiClient.getJob(jobId)
-      setJob(response.data)
+      const jobData = await apiClient.getJob(jobId)
+      setJob(jobData)
     } catch (error) {
       console.error('Failed to fetch job:', error)
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleReupload = () => {
+    fileInputRef.current?.click()
+  }
+
+  const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+
+    setReuploadMode(true)
+    try {
+      await apiClient.reprocessJob(jobId, file)
+      // Refresh job data
+      await fetchJob()
+    } catch (error) {
+      console.error('Reprocess failed:', error)
+    } finally {
+      setReuploadMode(false)
+      if (fileInputRef.current) {
+        fileInputRef.current.value = ''
+      }
     }
   }
 
@@ -90,6 +89,7 @@ export default function InvoiceViewerPage() {
       llm_complete: 'bg-blue-100 text-blue-800',
       completed: 'bg-green-100 text-green-800',
       failed: 'bg-red-100 text-red-800',
+      quality_failed: 'bg-red-100 text-red-800',
     }
     return colors[status] || 'bg-gray-100 text-gray-800'
   }
@@ -113,6 +113,31 @@ export default function InvoiceViewerPage() {
               </div>
             ) : job ? (
               <div className="space-y-6">
+                {/* Hidden file input for re-upload */}
+                <input
+                  type="file"
+                  ref={fileInputRef}
+                  onChange={handleFileChange}
+                  accept=".pdf,.png,.jpg,.jpeg"
+                  className="hidden"
+                />
+
+                {/* Quality Warning Banner */}
+                {job.quality && (
+                  <QualityWarningBanner
+                    quality={job.quality}
+                    onReupload={handleReupload}
+                  />
+                )}
+
+                {/* Re-upload in progress */}
+                {reuploadMode && (
+                  <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 flex items-center">
+                    <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-blue-600 mr-3"></div>
+                    <span className="text-blue-800">Re-uploading and reprocessing...</span>
+                  </div>
+                )}
+
                 {/* Header */}
                 <div className="bg-white shadow rounded-lg p-6">
                   <div className="flex justify-between items-start">

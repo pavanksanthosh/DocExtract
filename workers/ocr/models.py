@@ -67,6 +67,11 @@ class EnhancedOCRResult:
     needs_review: bool = False
     review_reasons: List[str] = field(default_factory=list)
 
+    # Quality assessment fields (from pipeline)
+    quality_metrics: Optional[Dict[str, float]] = None
+    quality_issues: Optional[List[Dict[str, Any]]] = None
+    quality_passed: bool = True
+
     def to_redis_dict(self) -> Dict[str, str]:
         """
         Convert to dictionary suitable for Redis stream.
@@ -163,6 +168,15 @@ class EnhancedOCRResult:
 
         if self.review_reasons:
             result["review_reasons"] = json.dumps(self.review_reasons)
+
+        # Quality assessment fields
+        if self.quality_metrics:
+            result["quality_metrics"] = json.dumps(self.quality_metrics, cls=NumpyJSONEncoder)
+
+        if self.quality_issues:
+            result["quality_issues"] = json.dumps(self.quality_issues, cls=NumpyJSONEncoder)
+
+        result["quality_passed"] = str(self.quality_passed).lower()
 
         return result
 

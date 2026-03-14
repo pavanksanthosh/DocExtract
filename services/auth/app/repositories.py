@@ -20,6 +20,11 @@ class UserRepository:
         return db.query(User).filter(User.id == user_id).first()
     
     @staticmethod
+    def get_user_count(db: Session) -> int:
+        """Get total number of users."""
+        return db.query(User).count()
+
+    @staticmethod
     def create_user(db: Session, email: str, password_hash: str, role: str = "user") -> User:
         """Create new user."""
         user = User(

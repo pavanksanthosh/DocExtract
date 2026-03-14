@@ -43,14 +43,20 @@ class LayoutResult:
 class LayoutAnalyzer:
     """Analyze document layout using PPStructure."""
 
-    def __init__(self):
-        """Initialize layout analyzer with PPStructure."""
+    def __init__(self, ppstructure_enabled: bool = True):
+        """Initialize layout analyzer."""
         self.structure_engine = None
         self._initialized = False
+        self._ppstructure_enabled = ppstructure_enabled
 
     def _ensure_initialized(self):
         """Lazy initialization of PPStructure."""
         if self._initialized:
+            return
+
+        if not self._ppstructure_enabled:
+            logger.info("ppstructure_disabled_by_config")
+            self._initialized = True
             return
 
         try:
@@ -81,18 +87,44 @@ class LayoutAnalyzer:
         result = LayoutResult()
 
         if self.structure_engine is None:
-            result.regions = self._fallback_region_detection(image)
             return result
 
         try:
-            structure_result = self.structure_engine(image)
+            analysis_image, scale = self._resize_for_analysis(image)
+            structure_result = self.structure_engine(analysis_image)
+            if scale != 1.0:
+                self._scale_bboxes(structure_result, 1.0 / scale)
             result.regions = self._extract_regions(structure_result, image.shape)
             result.tables = self._extract_tables(structure_result)
         except Exception as e:
             logger.warning("layout_analysis_failed", error=str(e))
-            result.regions = self._fallback_region_detection(image)
 
         return result
+
+    def _resize_for_analysis(self, image: np.ndarray, max_dim: int = 1920):
+        """Resize image if too large for reliable PPStructure detection."""
+        import cv2
+        h, w = image.shape[:2]
+        if max(h, w) <= max_dim:
+            return image, 1.0
+        scale = max_dim / max(h, w)
+        new_w, new_h = int(w * scale), int(h * scale)
+        resized = cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_AREA)
+        logger.info("image_resized_for_layout", original=f"{w}x{h}", resized=f"{new_w}x{new_h}", scale=scale)
+        return resized, scale
+
+    def _scale_bboxes(self, structure_result: list, scale: float):
+        """Scale bounding boxes in PPStructure result back to original coordinates."""
+        for item in structure_result:
+            if not isinstance(item, dict):
+                continue
+            if 'bbox' in item:
+                item['bbox'] = [v * scale for v in item['bbox']]
+            res = item.get('res', {})
+            if isinstance(res, dict) and 'cell_bbox' in res:
+                for cell in res['cell_bbox']:
+                    if 'bbox' in cell:
+                        cell['bbox'] = [v * scale for v in cell['bbox']]
 
     def _extract_regions(self, structure_result: list, image_shape: tuple) -> List[Region]:
         """Extract regions from PPStructure result."""
@@ -105,7 +137,6 @@ class LayoutAnalyzer:
 
             region_type = item.get('type', 'unknown')
             bbox = item.get('bbox', [0, 0, w, h])
-
             mapped_type = self._map_region_type(region_type, bbox, h)
 
             regions.append(Region(
@@ -113,9 +144,6 @@ class LayoutAnalyzer:
                 bounding_box=bbox,
                 confidence=item.get('score', 0.5)
             ))
-
-        if not regions:
-            regions = self._fallback_region_detection_from_shape(image_shape)
 
         return regions
 
@@ -158,7 +186,6 @@ class LayoutAnalyzer:
 
             if isinstance(res, dict) and 'cell_bbox' in res:
                 cell_bboxes = res.get('cell_bbox', [])
-                # PPStructure uses zero-based row_end/col_end, so add 1 for actual count
                 rows = (max([c.get('row_end', 0) for c in cell_bboxes] + [0]) + 1) if cell_bboxes else 1
                 cols = (max([c.get('col_end', 0) for c in cell_bboxes] + [0]) + 1) if cell_bboxes else 1
 
@@ -185,34 +212,3 @@ class LayoutAnalyzer:
                 ))
 
         return tables
-
-    def _fallback_region_detection(self, image: np.ndarray) -> List[Region]:
-        """Fallback region detection when PPStructure is unavailable."""
-        return self._fallback_region_detection_from_shape(image.shape)
-
-    def _fallback_region_detection_from_shape(self, image_shape: tuple) -> List[Region]:
-        """Create default regions based on image dimensions."""
-        h, w = image_shape[:2]
-
-        return [
-            Region(
-                type='header',
-                bounding_box=[0, 0, w, h * 0.2],
-                confidence=0.5
-            ),
-            Region(
-                type='table',
-                bounding_box=[0, h * 0.2, w, h * 0.7],
-                confidence=0.5
-            ),
-            Region(
-                type='totals',
-                bounding_box=[0, h * 0.7, w, h * 0.85],
-                confidence=0.5
-            ),
-            Region(
-                type='footer',
-                bounding_box=[0, h * 0.85, w, h],
-                confidence=0.5
-            )
-        ]

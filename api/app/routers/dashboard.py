@@ -39,7 +39,8 @@ async def get_dashboard(current_user: User = Depends(get_current_user)):
         # If job service returned an error, still return partial dashboard
         invoices_data = []
         if status_code == 200:
-            invoices_data = recent_invoices.get("data", [])
+            data = recent_invoices.get("data", {})
+            invoices_data = data.get("jobs", []) if isinstance(data, dict) else []
         
         return JSONResponse(
             status_code=200,

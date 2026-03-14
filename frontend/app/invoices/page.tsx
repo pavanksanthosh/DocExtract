@@ -2,17 +2,10 @@
 
 import { useEffect, useState, type ChangeEvent } from 'react'
 import { apiClient } from '@/lib/api-client'
+import type { Job } from '@/lib/types'
 import Navbar from '@/components/Navbar'
 import ProtectedRoute from '@/components/ProtectedRoute'
 import Link from 'next/link'
-
-interface Job {
-  job_id: string
-  filename: string
-  status: string
-  created_at: string
-  completed_at?: string
-}
 
 const formatProcessingTime = (createdAt: string, completedAt?: string): string => {
   if (!completedAt) return '-'
@@ -42,9 +35,9 @@ export default function InvoicesPage() {
   const fetchJobs = async () => {
     setLoading(true)
     try {
-      const response = await apiClient.listJobs(page, limit, statusFilter || undefined)
-      setJobs(response.data)
-      setTotal(response.total)
+      const result = await apiClient.listJobs(page, limit, statusFilter || undefined)
+      setJobs(result.jobs)
+      setTotal(result.total)
     } catch (error) {
       console.error('Failed to fetch jobs:', error)
     } finally {
